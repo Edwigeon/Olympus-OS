@@ -3,6 +3,8 @@
   "name": "Olympus Official",
   "description": "Official Olympus OS software distribution, shared libraries, and OS updates for Atlas Systems AT-32.",
   "trust": "official",
+  "priority": 100,
+  "url": "https://raw.githubusercontent.com/Edwigeon/Olympus-OS/main/",
   "version": 1,
   "catalog": "catalog.json"
 }
