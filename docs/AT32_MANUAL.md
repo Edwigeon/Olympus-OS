@@ -15,7 +15,7 @@
    - [1.4 Host System Requirements](#14-host-system-requirements)
    - [1.5 Aegis Firmware, 4-Stage POST, BIOS Setup & Kernel Panic (RSOD)](#15-aegis-firmware-4-stage-post-bios-setup--kernel-panic-rsod)
 2. [Hardware Specification](#2-hardware-specification)
-   - [2.1 Master Clock, Dual-Rate Scheduler & Unified Cycle Metering](#21-master-clock-dual-rate-scheduler--unified-cycle-metering)
+   - [2.1 Master Clock, Unified Virtual Time & Execution Budget Architecture](#21-master-clock-unified-virtual-time--execution-budget-architecture)
    - [2.2 Physical Memory Map, Bus Rules & MMIO Registers](#22-physical-memory-map-bus-rules--mmio-registers)
    - [2.3 Euclid Spatial Streaming Coprocessor (SCP) & Generational Entity Table](#23-euclid-spatial-streaming-coprocessor-scp--generational-entity-table)
    - [2.4 Prisma VDP (2D Compositor, Palette/LUT, Fonts, Tiles & 3D Rasterizer)](#24-prisma-vdp-2d-compositor-palettelut-fonts-tiles--3d-rasterizer)
@@ -36,7 +36,7 @@
    - [4.4 `audio` — Synth, Sequencer & PCM](#44-audio--synth-sequencer--pcm)
    - [4.5 `fs` — Virtual Filesystem](#45-fs--virtual-filesystem)
    - [4.6 `sys` — System, Memory, Packaging & Clipboard](#46-sys--system-memory-packaging--clipboard)
-   - [4.7 `term`, `proc`, `ipc`, `net`, `git`](#47-term-proc-ipc-net-git)
+   - [4.7 `term`, `proc`, `ipc`, `net`, `git`, `mail`](#47-term-proc-ipc-net-git-mail)
    - [4.8 `world` (`map`), `entity` (`scp`), `memory`, `media`, `dbg`](#48-world-map-entity-scp-memory-media-dbg)
    - [4.9 Embedded ROM Libraries (`std.slib` & `ui.slib`)](#49-embedded-rom-libraries-stdslib--uislib)
 5. [Development Guide & Verified Implementation Examples](#5-development-guide--verified-implementation-examples)
@@ -58,6 +58,12 @@
    - [5.16 Demo: Syrinx APU Chime Soundboard (`ui.slib`, `audio_kit.slib`)](#516-demo-syrinx-apu-chime-soundboard-uislib-audio_kitslib)
    - [5.17 Demo: Shell & Terminal Interaction (`term` ANSI CSI, `sh`, `fs`)](#517-demo-shell--terminal-interaction-term-ansi-csi-sh-fs)
 6. [Appendix: Recent Olympus OS Subsystems & APIs](#appendix-recent-olympus-os-subsystems--apis)
+   - [A.1–A.9 OS Data, Intents, Perms, Services, Fair-Share, Crash, Atomic VFS, Ed25519, Bare-Shell Game Mode](#a1-materialized-os-data-sys)
+   - [A.10 Pegasus Mail (`pegasus.sapp`) & Native `mail.*` Bridge](#a10-pegasus-mail-pegasussapp--native-mail-bridge)
+   - [A.11 Edge-Dockable Stacked Toolbars (`ui_kit.toolbar` & `Dock`)](#a11-edge-dockable-stacked-toolbars-ui_kittoolbar--dock)
+   - [A.12 Cooperative OS Services, System Hotkeys & Multi-Line Selection](#a12-cooperative-os-services-system-hotkeys--multi-line-selection)
+   - [A.13 Olympus UI Framework v2 (Milestones 1–8)](#a13-olympus-ui-framework-v2-milestones-18)
+   - [A.14 Standalone Builds & Host API v1.0.0 (`at32-deploy`, `host.*`, `storage.*`, `config.*`)](#a14-standalone-builds--host-api-v100-at32-deploy-host-storage-config)
 
 ---
 
@@ -73,7 +79,7 @@ The **Atlas Systems AT-32** is a fixed-specification 32-bit virtual workstation 
 |  60 Hz Simulation / 60+ Hz Presentation        64 Chunks | 1024 Entities (256 AI) |
 +-----------------------------------------------------------------------------------+
 |  32 MiB SysRAM Bus  |  12 MiB Dedicated Prisma VRAM |  Syrinx APU (22,050 Hz)     |
-|  (2M Krn / 30M App) |  Plane 1-3 + 16-bit Z-Buffers |  8 PSG Voices + Stereo PCM  |
+| (512K Krn/31.5M App)|  Plane 1-3 + 16-bit Z-Buffers |  8 PSG Voices + Stereo PCM  |
 +-----------------------------------------------------------------------------------+
 |  Host Scanout: 720x432 RGBA32 (CPU/GL3.3) | Zephyr-NET | VFS (rom/sys/user/ram)  |
 +-----------------------------------------------------------------------------------+
@@ -119,6 +125,7 @@ By default, Aegis BIOS boots into Olympus Shell (`sys://bin/sh.lua`) or the conf
 | `--port <u16>` | Auto | Loopback Zephyr-NET POST check on `127.0.0.1:<port>` (also sets `SANCTUM_NET_PORT`). |
 | `--online [host[:port]]` | Off | Online Zephyr-NET TCP POST check (defaults to `SANCTUM_SERVER_ENDPOINT` or `sanctum.schahn.duckdns.org:3000`; default port `3000`). |
 | `--require-online` | Off | Makes `--online` mandatory; halts POST with `ERR_NO_LINK` if unreachable. |
+| `--standalone` | Auto-detect | Forces standalone app mode (loads bundled `standalone.toml` + `.sapp` directly with Host API v1.0.0; see [A.14](#a14-standalone-builds--host-api-v100-at32-deploy-host-storage-config)). |
 
 - **Window & Viewport:** Default window is `1440 × 864` (`2×` of `720 × 432`), minimum `720 × 432`. On first focus, `HostRunner` switches to borderless fullscreen on the active monitor. Aspect ratio `5:3` (`720 × 432`) is preserved via centered letterbox/pillarbox scaling. Unfocused windows throttle to `~30 Hz`; occluded windows skip rendering while continuing `~30 Hz` simulation stepping.
 - **Screenshots:** Saved as pixel-accurate `720 × 432` 8-bit RGBA PNG (`at32_<unix_secs>_<millis>.png`) to `$AT32_SCREENSHOTS_DIR` if set, otherwise `<cwd>/user/screenshots/`.
@@ -163,9 +170,10 @@ By default, Aegis BIOS boots into Olympus Shell (`sys://bin/sh.lua`) or the conf
 - **Kernel Panic (RSOD) Fault Codes (`firmware/panic.rs`):**
   - `ERR_LUA_TRAP` (`LuaException`)
   - `ERR_CYCLE_WATCHDOG` (`InstructionBudgetExhausted`)
-  - `ERR_HEAP_EXHAUSTED` (`MemoryCeilingExhausted`)
+  - `ERR_HEAP_EXHAUSTED` (`MemoryCeilingExhausted` — formats active VM heap ceiling dynamically in MiB)
   - `ERR_SUBSYSTEM_FAULT` (`NativeSubsystemFailure`)
   - `ERR_KERNEL_PANIC` (`HostPanic`)
+  - **Triggers:** Unhandled root Olympus OS tick/render faults automatically transition the runtime into `ConsoleState::Panic { fault }`. Administrators can also trigger a controlled RSOD via `sys.panic([reason])` (`Capability::SystemAdmin`) or the shell command `panic [reason]`.
 
 ---
 
@@ -357,7 +365,7 @@ All VRAM planes store **8-bit S144 palette indices (`0..143`)**. Index `0` is an
 | **Plane 3** (`InterfacePlane`) | `720 × 432` | 8-bit S144 + 1-bit mask, Immediate single-buffered (`buffer` sampled directly) | `349,920 B` (`~341.7 KiB`) |
 | **Plane 1 Z-Buffer** | `240 × 144` | `u16` monotonic depth (cleared to `0xFFFF` / `65535`) | `69,120 B` (`67.5 KiB`) |
 | **Plane 2 Z-Buffer** | `720 × 432` | `u16` monotonic depth (cleared to `0xFFFF` / `65535`) | `622,080 B` (`607.5 KiB`) |
-| **Resident Tile Bank** | Up to `2,048` tiles (`12×12` def or `16×16`) | 8-bit S144 + 1-bit mask (`tile 0` = empty void) | Up to `~324 KiB` (`12×12`) or `~576 KiB` (`16×16`); `1 MiB` bus window |
+| **Resident Tile Bank** | Up to `2,048` tiles (`12×12` def or `16×16`) | 6-bit S48 (`0..47`) + 1-bit mask (`tile 0` = empty void) | Up to `~324 KiB` (`12×12`) or `~576 KiB` (`16×16`); `1 MiB` bus window |
 | **S144 Palette & Remap LUTs** | `144` RGB + `23,328` LUT entries | `S144_PALETTE` (`432 B`) + `PaletteRemapLut` (`7,776 B`) + `ExtendedPaletteRemapLut` (`23,328 B`) | `31,536 B` (`~30.8 KiB`) |
 | **3D Resident Textures** | Dynamic 1-based slots | S144 indices + optional 1-bit mask | Dynamic heap/VRAM headroom (within `12 MiB` VRAM architecture) |
 | **Host Scanout Buffer** | `720 × 432` | RGBA32 (`alpha = 255`) | `1,244,160 B` (`~1.19 MiB`) |
@@ -514,8 +522,8 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 ### 3.1 Kernel Services, Capabilities & Quotas (`at32-services`)
 
 - **Identifiers:** Every client/process owns a **`ClientId(u32)`** (`1` = `system.desktop`, `1..99` reserved for kernel, `100+` allocated to spawned apps) and acquires monotonic `ServiceHandle(u32)` handles via `ServiceRegistry` (which initializes/shuts down services in topological dependency order and automatically revokes all handles and quotas on termination or crash).
-- **Capabilities (`Capability` — 9 variants):** `FsRead`, `FsWrite`, `NetConnect`, `NetListen`, `AudioDirect`, `GfxDirect`, `RawHardware`, `ProcessSpawn`, `SystemAdmin`.
-- **Privilege Separation:** `SystemAdmin` grants write/delete/rename authority over `sys://` and access to OS lifecycle helpers (`sys.repair_os`, `sys.restore_factory`). Normal user applications cannot self-grant `SystemAdmin` or `RawHardware` via `proc.spawn`.
+- **Capabilities (`Capability` — 12 variants):** `FsRead`, `FsWrite`, `NetConnect`, `NetListen`, `AudioDirect`, `GfxDirect`, `RawHardware`, `ProcessSpawn`, `SystemAdmin`, `StorageGame`, `HostWindow`, `HostAudio`.
+- **Privilege Separation:** `SystemAdmin` grants write/delete/rename authority over `sys://` and access to OS lifecycle helpers (`sys.repair_os`, `sys.restore_factory`, `sys.panic`). Normal user applications cannot self-grant `SystemAdmin` or `RawHardware` via `proc.spawn`.
 - **Quota Profiles:**
 
 | Profile | Memory | Storage | Open Handles | Capabilities |
@@ -524,7 +532,7 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 | `AppManifest::default_game_app` | `8 MiB` | `4 MiB` | `32` | `FsRead`, `FsWrite`, `AudioDirect`, `GfxDirect` |
 | `proc.spawn` default child | `2 MiB` (min `256 KiB`) | `4 MiB` | `64` | `FsRead`, `FsWrite` (`800,000` cycles/tick, min `50,000`) |
 | `AppManifest::system_app` (`system.desktop`) | `30 MiB` | `64 MiB` | `256` | All except `RawHardware` (`2,400,000` cycles/tick; includes `SystemAdmin`) |
-| `ResourceQuota::system_unrestricted()` | Unlimited | Unlimited | Unlimited | All 9 |
+| `ResourceQuota::system_unrestricted()` | Unlimited | Unlimited | Unlimited | All 12 |
 
 - **Async I/O Service (`async_io`):** Worker-thread pool capped at `32` pending requests per client, `128` total active requests, draining up to `256` completed results per tick deterministically with strict client ownership checks.
 
@@ -563,8 +571,8 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 - **Shell Syntax (`rom://bin/sh.lua`):**
   - `#` full-line comments, `'...'` literal quotes, `"..."` quotes with `\n`, `\t`, `\<char>`, `$VAR` / `${VAR}` expansion, unquoted `\` escapes, `|` pipelines, `>` overwrite / `>>` append redirection, `&&` conditional chaining, 1-level aliases (`cls=clear`, `dir=ls`), scheme shorthands (`cd rom`, `cd user`), `user://.sh_history` persistence, and `user://.shrc` startup script.
   - Unrecognized commands resolve via `cwd` then `PATH` (`user://bin;user://apps;sys://bin;sys://apps;rom://bin;rom://apps`) for `.sapp` or `.lua`.
-- **All 48 Shell Built-In Commands:**
-  - **System & Process (21):** `help [cmd]`, `hotkeys`, `ver`, `uptime`, `mounts`, `drives` (alias), `tasks`, `ps`, `spawn <path> [id]`, `suspend <id>`, `resume <id>`, `restart <id>`, `kill <app_id|task_#>`, `clear`, `env`, `export [K=V ...]`, `unset <VAR ...>`, `alias [k=v|k]`, `history`, `reboot`, `exit`.
+- **All 50 Shell Built-In Commands:**
+  - **System & Process (23):** `help [cmd]`, `hotkeys`, `ver`, `uptime`, `mounts`, `drives` (alias), `tasks`, `ps`, `svc [list|start|stop|wake|emit|reload]`, `spawn <path> [id]`, `suspend <id>`, `resume <id>`, `restart <id>`, `kill <app_id|task_#>`, `clear`, `env`, `export [K=V ...]`, `unset <VAR ...>`, `alias [k=v|k]`, `history`, `panic [reason]`, `reboot`, `exit`.
   - **Filesystem & Text (15):** `pwd`, `cd [path]`, `ls [-l] [path]`, `stat <path>`, `cat [file...]`, `head [-n N|-N] [file]`, `tail [-n N|-N] [file]`, `grep [-i] <pat> [file]`, `echo [text...]`, `touch <file>`, `mkdir [-p] <path>`, `rmdir [-r|-rf] <path>`, `rm [-r|-rf|-fr] <path>`, `cp <src> <dst>`, `mv <src> <dst>`.
   - **Apps, Converters & Network (12):** `run [--bg | --game] <script.lua|app.sapp> [args...]`, `fetch <url>`, `edit <file>`, `sysmon`, `player [file]`, `play [file]` (alias), `imgconv <src> <dst> [--plane 1|2] [--mode ...] [--no-dither] [--no-compress]`, `vidconv <src> <dst.svid> [--width 240] [--height 135] [--fps 20] [--rate 22050] [--audio adpcm|ogg|pcm] [--no-dither]`, `audconv <src> <dst> [--rate 22050] [--tps 60]`, `git <cmd> [args...]`, `desktop`, `pack <file.lua|dir> [out.sapp] [title]`.
   - *(Note: `diag` appears in `help` text, but has no registered command handler in `cmds_sys.lua`.)*
@@ -592,28 +600,29 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 
 | App / Library | Package Path | Manifest `id` | Role |
 | :--- | :--- | :--- | :--- |
-| **Olympus Desktop** | `rom://apps/desktop.sapp` | `system.desktop` | Top panel (`Applications`, `Places`, `System`), 4 virtual workspaces, volume/clock/sysmon widgets, wallpaper, `.link` icons, right-click `New...` menu, auto-seeded user directories (`Desktop`, `Documents`, `downloads`, `Pictures`, `Music`, `Videos`) |
+| **Olympus Desktop** | `rom://apps/desktop.sapp` | `system.desktop` | Top panel (`Applications` searchable scrollable dropdown, `System`), 4 virtual workspaces, volume/clock/sysmon widgets, wallpaper, `.link` icons, right-click `New...` menu, auto-seeded user directories (`Desktop`, `Documents`, `downloads`, `Pictures`, `Music`, `Videos`) |
 | **Hermes Files** | `rom://apps/files.sapp` | `system.files` | File manager with system directory sidebar (`Home`, `Desktop`, `Documents`, `Downloads`, `Pictures`, `Music`, `Videos`, `Recycle Bin`), unabbreviated action buttons, featured right-click `New...` menu, multi-select, copy/cut/paste, drag-move, trash/restore, properties, Open Terminal Here (`data.mime`, `data.config`, `sys_kit.path`, `core.text` `.slib`s) |
-| **Hephaestus Terminal** | `rom://apps/terminal.sapp` | `system.terminal` | Multi-tab windowed terminal defaulting to `user://`, tab completion |
+| **Hephaestus Terminal** | `rom://apps/terminal.sapp` | `system.terminal` | Multi-tab windowed terminal defaulting to `user://`, tab completion, native `hotkey_overrides` (`ctrl+c/a/w` pass-through) |
 | **Clio Editor** | `rom://apps/edit.sapp` | `system.edit` | Code/text editor with syntax highlighting, `dbg.*` coroutine debugger, Package Inspector/Extractor/Disassembler & `.sapp` builder (`Debug`/`Release`/`Hybrid`) |
 | **Iris Paint** | `rom://apps/iris.sapp` | `system.iris` | Raster paint & illustration program (up to 4 layers, brushes, spray, shapes, Bayer-dithered gradient, procedural `noise.slib` fills, `.simg`/`.png` export, Set as Wallpaper) |
 | **Tessera Sprite** | `rom://apps/sprite.sapp` | `system.sprite` | Dedicated pixel-art, 3×3 tile-wrap & frame-animation studio (`8×8`..`64×64`, onion skin, timeline, `.simg` spritesheet & `.png` export) |
-| **Helios Viewer** | `rom://apps/imgview.sapp` | `system.imgview` | Standalone image & `.simg` viewer (zoom/pan, sibling nav, convert, set wallpaper, trash) |
-| **Apollo Browser** | `rom://apps/browser.sapp` | `system.browser` | Multi-tab retro browser (DuckDuckGo, `wiki://` Wikipedia reader, multi-source Photo Search: Web Photos/Openverse/NASA/Commons/Archive, Readability, offline HTML+asset saving) |
+| **Helios Viewer** | `rom://apps/imgview.sapp` | `system.imgview` | Standalone image & `.simg` viewer (maximized start, top `Dock` menu, zoom/pan, sibling nav, convert, set wallpaper, trash) |
+| **Apollo Browser** | `rom://apps/browser.sapp` | `system.browser` | Multi-tab retro browser (DuckDuckGo, `wiki://` Wikipedia reader, multi-source Photo Search: Web Photos/Openverse/NASA/Commons/Archive, Readability, offline HTML+asset saving, shared `data.json`) |
 | **Orpheus Player** | `rom://apps/player.sapp` | `system.player` | `.svid`/ffmpeg video, `.wav`/`.mp3`/`.ogg` audio, `.lpsq`/`.mid` music player |
-| **Argus Monitor** | `rom://apps/sysmon.sapp` | `system.sysmon` | Two-tab layout (`Overview` 2×2 live cards + system summary; `Tasks & Memory` with live 3-card `Kernel`/`App RAM`/`VRAM` strip and 4 sub-tabs: `Apps & Tasks` per-app/task/service `SVC` CPU/VDP/SCP/RAM + pinned `TOTAL` row, `SYSRAM`, `VRAM/ROM`, `Alerts`), standardized top-bar `View` / `Sort` / `Options` menus (including `Crash Capsules`), `Focus`/`Restart`/`End Task` actions, and hover tooltips |
-| **Athena Settings** | `rom://apps/settings.sapp` | `system.settings` | Display, dynamic `.sfont` font & `.theme` selectors, audio, input, wallpaper, and live capability revocation |
-| **Pythagoras Calc** | `rom://apps/calc.sapp` | `system.calc` | Desktop calculator |
-| **Emporium** | `rom://apps/emporium.sapp` | `system.emporium` | Official software storefront over `emporium.slib` (search, categories, trust/Ed25519 signature status, install/update/rollback, automatic `.slib` dependency resolution) |
-| **Standard Library** | `rom://lib/std.slib` | `system.lib.std` | Compiled from `slibs/std/` (`at32-package` 2.0 Release `LUAB`): cooperative `task` fair-share scheduler, zero-idle `service` supervisor, `_G.crash` capsules, `app.launch`, cascading `require` |
-| **UI Framework** | `rom://lib/ui.slib` | `system.lib.ui` | Compiled from `slibs/ui/` (`at32-package` 2.0 Release `LUAB`): window manager, `.theme`/`.sfont` loaders, `ui.intents`, `ui.perms`, Standalone UI Harness |
+| **Argus Monitor** | `rom://apps/sysmon.sapp` | `system.sysmon` | Two-tab layout (`Overview` 2×2 live cards + system summary; `Tasks & Memory` with live 3-card `Kernel`/`App RAM`/`VRAM` strip and 4 sub-tabs: `Apps & Tasks` per-app/task/service `SVC` CPU/VDP/SCP/RAM + pinned `TOTAL` row, `SYSRAM`, `VRAM/ROM`, `Alerts`), live `SVC` right-click `Start`/`Stop`/`Wake`/`Snapshot Health`, standardized top-bar `View` / `Sort` / `Options` menus (including `Crash Capsules`), `Focus`/`Restart`/`End Task` actions, and hover tooltips |
+| **Athena Settings** | `rom://apps/settings.sapp` | `system.settings` | Top `Dock` menu, Display, dynamic `.sfont` font & `.theme` selectors, audio, clock, input, wallpaper, live **Services** toggle tab, and capability revocation |
+| **Pythagoras Calc** | `rom://apps/calc.sapp` | `system.calc` | Desktop calculator with compact `Dock` menu and `_G.hotkeys` clipboard integration |
+| **Emporium** | `rom://apps/emporium.sapp` | `system.emporium` | Official software storefront over `emporium.slib` (top `Dock` menu, search, categories, trust/Ed25519 signature status, install/update/rollback, automatic `.slib` dependency resolution) |
+| **Pegasus Mail** | `rom://apps/pegasus.sapp` | `system.pegasus` | Minimal stateless email reader (zero local mail cache) over native Rust `mail.*` IMAP/TLS + `ring` vault, top `Dock` menu, `ui_kit.selection` reader highlighting, attachment downloads to `user://Downloads/` |
+| **Standard Library** | `rom://lib/std.slib` | `system.lib.std` | Compiled from `slibs/std/` (`at32-package` 2.0 Release `LUAB`): cooperative `task` fair-share scheduler, zero-idle `service` supervisor, `_G.hotkeys` dispatch service, `_G.crash` capsules, `app.launch`, cascading `require` |
+| **UI Framework** | `rom://lib/ui.slib` | `system.lib.ui` | Compiled from `slibs/ui/` (`at32-package` 2.0 Release `LUAB`): window manager (8-dir resize, edge-collision snap), scrollable/searchable dropdowns, layout containers, `.theme`/`.sfont` loaders, `ui.intents`, `ui.perms`, Standalone UI Harness |
 | **Core Utilities** | `rom://lib/core.slib` | `system.lib.core` | `core.{collections, text, mathx, events, log, datetime}` (with SCX-accelerated `mathx`) |
 | **Data & Formats** | `rom://lib/data.slib` | `system.lib.data` | `data.{json, url, mime, config, ini}` |
 | **Procedural Noise** | `rom://lib/noise.slib` | `system.lib.noise` | SCX-accelerated `value2d`, `fbm2d`, `ridged2d`, `value3d`, `fbm3d`, `ridged3d`, and `fill_f32` |
 | **Deterministic PRNG** | `rom://lib/random.slib` | `system.lib.random` | Seeded `SplitMix32` / `Xorshift32` PRNG (`new`, `int`, `float`, `range`, `bool`, `pick`, `shuffle`, `weighted`) |
 | **Cryptography** | `rom://lib/crypto.slib` | `system.lib.crypto` | Pure Lua 5.4 `sha256`, `hmac_sha256`, `crc32`, `fnv1a`, `chacha20`, `hex_encode/decode`, `constant_time_eq` |
 | **Compression** | `rom://lib/zro.slib` | `system.lib.zro` | Streaming `ZRO2` archiver (`SC-47`), `compress`/`decompress` (`ZRO1` LZSS), and `compress_rle`/`decompress_rle` (`ZR1R` RLE) |
-| **Extended UI Kit** | `rom://lib/ui_kit.slib` | `system.lib.ui_kit` | `ui_kit.{layout, widgets, dialogs, anim, color, toolbar}` |
+| **Extended UI Kit** | `rom://lib/ui_kit.slib` | `system.lib.ui_kit` | `ui_kit.{layout, widgets, dialogs, anim, color, toolbar, selection}` |
 | **System Kit** | `rom://lib/sys_kit.slib` | `system.lib.sys_kit` | `sys_kit.{path, shparse, prefs, notify, perms}` |
 | **Network Kit** | `rom://lib/net_kit.slib` | `system.lib.net_kit` | `net_kit.{http, cache}` |
 | **Storage Kit** | `rom://lib/store.slib` | `system.lib.store` | `store.vfs` |
@@ -622,11 +631,11 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 | **Audio Kit** | `rom://lib/audio_kit.slib` | `system.lib.audio_kit` | `audio_kit.{sfx, chimes}` (throttled SFX, OS/UI chimes, chords/arpeggios & bus volume helpers over Syrinx APU) |
 | **Emporium Library** | `rom://lib/emporium.slib` | `system.lib.emporium` | `emporium.{repository, catalogue, registry, verify, download, install, deps, update, trust}` (atomic installs/rollbacks & Ed25519 trust) |
 
-- **System App & Library Source Layout:** Built-in `.sapp` sources live under `crates/at32-fs/assets/rom/apps_src/` (including modular `desktop/{launcher,icons,menus}.lua` and `apollo/*.lua`), shell modules live under `rom/bin/sh.lua` + `rom/bin/sh/*.lua`, and shared library sources live under `crates/at32-fs/assets/slibs/`. Optional games such as **Pulsar Pong** (`system.pong`) are distributed via the official **Emporium** repository (`Edwigeon/Olympus-OS`).
+- **System App & Library Source Layout:** Built-in `.sapp` sources live under `crates/at32-fs/assets/rom/apps_src/` (including modular `desktop/{launcher,icons,menus}.lua`, `pegasus/*.lua`, `edit/*.lua`, and `apollo/*.lua`), shell modules live under `rom/bin/sh.lua` + `rom/bin/sh/*.lua`, cooperative services live under `rom/services/`, and shared library sources live under `crates/at32-fs/assets/slibs/`. Optional games such as **Pulsar Pong** (`system.pong`) are distributed via the official **Emporium** repository (`Edwigeon/Olympus-OS`).
 - **Clio Package Workflow (`edit.lua`):** Use **File -> Open Package...** or the **`Pkg`** menu to inspect any `.sapp` or `.slib` metadata, publisher signature/trust state, and section tree; **Open Section** recovers exact `.lua` (`LSRC`) source directly into the editor; **Extract Section / Extract All...** writes verified sections and `package.toml` under explicit conflict rules without executing package code; **Disassemble LUAB** lists Lua 5.4 VM opcodes; **Decompile LUAB (Lossy)** performs best-effort source reconstruction clearly tagged as lossy (never claiming exact source recovery from stripped bytecode); **Set Project Root** + **Build SAPP / Build SLIB** compiles source directories through the `at32-scx-compiler` pipeline under `Debug`, `Release`, or `Hybrid` profiles with `auto`, `strict`, or `off` SCX policy, logging per-file SCX eligibility and fallback reports into the Output drawer.
 
 #### Desktop Shortcuts, `.link` Format & `user://.config/*`
-- **Active UI Keybindings (`ui/input.lua`):** `Ctrl+1`..`Ctrl+4` (switch workspace), `F11` (toggle window fullscreen), `Esc` (dismiss alert / menu / taskview / context menu / fullscreen / blur text input), text-input editing (`Ctrl+A/C/X/V`, `Shift+Arrows`, `Home`/`End`).
+- **Active UI Keybindings (`ui/input.lua`):** `Ctrl+1`..`Ctrl+4` (switch workspace), `F11` (toggle window fullscreen), `Esc` (dismiss alert / menu / taskview / context menu / fullscreen / blur text input), global `_G.hotkeys` dispatch (`Ctrl+S/C/X/V/A/Z/Y/F/W` with per-window `hotkey_overrides`), text-input editing (`Ctrl+A/C/X/V`, `Shift+Arrows`, `Home`/`End`).
 - **Desktop `.link` Format (`user://Desktop/*.link`):** Plain `key=value` lines:
   ```ini
   name=My App
@@ -634,7 +643,7 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
   kind=app
   ```
   (`kind`: `link`, `app`, `browser`, `term`, `folder`, `file`).
-- **Configuration Files (`user://.config/`):** `wallpaper.path`, `wallpaper.mode` (`cover|fit|tile|stretch|clip`), `desktop_icons.pos`, `desktop_seeded_v6`, `trash.meta`, `font.mode` (`mono|serif|ui|retro`, backed by `sys://fonts/*.sfont`), `theme.name` (`olympus|aegean|helios|arcadia|sparta|marble`, backed by `sys://themes/*.theme`), `intents.json`, `perms.json`, `clock.cfg`, `audio.cfg`, `input.cfg`, `topbar_sysmon.cfg`, `files.show_hidden`, `files.view_mode`, `bookmarks.txt`, `browser_history.txt`, `apollo_weather.json`.
+- **Configuration Files (`user://.config/`):** `wallpaper.path`, `wallpaper.mode` (`cover|fit|tile|stretch|clip`), `desktop_icons.pos`, `desktop_seeded_v6`, `trash.meta`, `font.mode` (`mono|serif|ui|retro`, backed by `sys://fonts/*.sfont`), `theme.name` (`olympus|aegean|helios|arcadia|sparta|marble`, backed by `sys://themes/*.theme`), `intents.json`, `permissions.conf`, `pegasus_accounts.vault`, `clock.cfg`, `audio.cfg`, `input.cfg`, `topbar_sysmon.cfg`, `files.show_hidden`, `files.view_mode`, `bookmarks.txt`, `browser_history.txt`, `apollo_weather.json`.
 
 ---
 
@@ -800,6 +809,7 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 | `sys.uptime` / `tick` / `client_id` | `()` | `sim_time_ms: number` / `tick: int` / `client_id: int` |
 | `sys.time` | `()` | `epoch_secs: number, { year, month, day, hour, min, sec }` (UTC) |
 | `sys.exit` / `sys.reboot` | `([code = 0])` / `()` | `reboot` requires `Capability::ProcessSpawn` |
+| `sys.panic` | `([reason = "Manual kernel panic"])` | Triggers fatal RSOD (`ConsoleState::Panic`); requires `Capability::SystemAdmin` |
 | `sys.cycles_remaining` / `vdp_cycles_remaining` / `scp_cycles_remaining` | `()` | `int` — remaining cycles in active CPU (`36 MHz`), VDP (`24 MHz`), or SCP (`24 MHz`) budget |
 | `sys.cycle_info` | `()` | Legacy keys `{ cpu_remaining, cpu_cap, cpu_total, vdp_remaining, vdp_cap, vdp_total, scp_remaining, scp_cap, scp_total }` plus `in_render`, `hook_step`, `virtual_time_ms`, per-domain `*_accrued`/`*_consumed`/`*_carryover`/`*_peak`/`*_avg`/`*_exhaustions`, and `render_{cpu,vdp,scp}_{remaining,cap,total}` |
 | `sys.memory_used` / `memory_limit` / `gc` | `()` | `int` (`gc` runs full collection and returns new `memory_used`) |
@@ -818,7 +828,7 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 | `sys.decompile_luab` | `(vfs_path \| bytes)` | Best-effort **lossy** Lua source reconstruction (`-- NOTE: Best-effort LOSSY...`) or `(nil, err)` |
 | `sys.get_clipboard` / `set_clipboard` | `()` / `(text)` | `string` / `bool` |
 
-### 4.7 `term`, `proc`, `ipc`, `net`, `git`
+### 4.7 `term`, `proc`, `ipc`, `net`, `git`, `mail`
 
 - **`term`:** `write(s)`, `print(s)`, `clear()`, `clear_line()`, `set_cursor(col, row)`, `get_cursor() -> col, row`, `get_size() -> cols, rows`, `set_cursor_visible(bool)`, `set_color(fg, bg)`, `set_prompt(s)`, `get_prompt() -> s`, `print_prompt()`, `set_cwd(s)`, `get_cwd() -> s`, `set_mode("80x25"|"standard"|"90x27"|"workstation") -> bool`, `read_line() -> string|nil`, `has_input() -> bool`, `render()`, `set_visible(bool)`, `is_visible() -> bool`.
 - **`proc`:**
@@ -844,6 +854,9 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
   - `git.spawn(cwd, [args], [stdin]) -> job_id | (nil, err, [err_code])` *(queues an async Git dependency request if missing)*
   - `git.poll(job_id) -> status ("awaiting_approval"|"installing_dependency"|"waiting_for_dependency"|"running"|"completed"|"declined"|"cancelled"|"failed"), stdout_chunk, stderr_chunk, progress_str|nil, exit_code|nil`
   - `git.cancel(job_id) -> bool`
+- **`mail` (TLS IMAP4rev1 & Rust-Native Credential Vault — see [Appendix A.10](#a10-pegasus-mail-pegasussapp--native-mail-bridge)):**
+  - Vault (`user://.config/pegasus_accounts.vault`, ChaCha20-Poly1305 + PBKDF2-HMAC-SHA256, passwords never returned to Lua): `mail.unlock_vault(passphrase, [vpath])`, `mail.lock_vault()`, `mail.vault_status()`, `mail.list_accounts()`, `mail.save_account(profile, [secret])`, `mail.remove_account(id)`, `mail.is_account_authenticated(id)`.
+  - Live async IMAP4rev1 (zero local mail caching; requires `NetConnect`, plus `FsWrite` for attachments): `mail.connect_test(id)`, `mail.list_folders(id)`, `mail.fetch_headers(id, folder, limit, offset)`, `mail.fetch_body(id, folder, uid)`, `mail.fetch_attachment(id, folder, uid, part_idx, dest_vfs_path)`, `mail.set_flags(id, folder, uid, flags)`, `mail.poll(req_id)`, `mail.cancel(req_id)`.
 - **`host_tools` (`at32.host_tools`):**
   - `host_tools.has(tool_name) -> (available: bool, version|nil, source|nil)` *(purely informational)*
   - `host_tools.list() -> { { tool, display_name, available, version?, source? }, ... }`
@@ -876,7 +889,7 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 Preloaded automatically in Olympus OS mode:
 - **Helpers (`std.slib`):** `SCOS = { version = "1.0", rom = true, arch = "at32-vm" }`, `string.split(str, [delim = "%s"])`, `string.trim(s)`.
 - **`task`:** `task.spawn(fn, [name]) -> id`, `task.yield()`, `task.sleep(ms)`, `task.kill(id)`, `task.kill_user_tasks() -> killed_count`, `task.count() -> int`, `task.list() -> { { id, name, state, priority, cycles_last, cycles_total, deferred }, ... }`, `task.set_priority(id, class)`, `task.budgets()`, `task.tick()`.
-- **`hotkeys`:** `hotkeys.register(item_or_list)` (`{ key = "...", desc = "..." }`), `hotkeys.clear()`, `hotkeys.list()` (returns 7 immutable system hotkeys + app hotkeys).
+- **`hotkeys`:** `hotkeys.register(item_or_list)` (`{ key = "...", desc = "..." }`), `hotkeys.clear()`, `hotkeys.list()` (returns 7 immutable system hotkeys + app hotkeys), `hotkeys.bind(combo, fn [, opts])`, `hotkeys.unbind(combo)`, `hotkeys.dispatch(combo, win [, ctx])` (routes default combos `ctrl+s/c/x/v/a/z/y/f/w` to window hooks unless overridden via `win.hotkey_overrides`; see [Appendix A.12](#a12-cooperative-os-services-system-hotkeys--multi-line-selection)).
 - **`app` & `require`:**
   - `app.launch(path, [opts]) -> bool, [err_or_app_id]` — if `opts.game_mode` is true (or target `.sapp` is a game), unloads desktop, pauses services, wipes screen, and spawns foreground via `proc.spawn`; if `opts.isolated` is truthy, spawns an isolated VM via `proc.spawn`; otherwise runs cooperatively inside `task.spawn` (if the entry chunk returns a table with `.tick`, polls `ret.tick()` each frame until `ret.running == false` and invokes `ret.on_close()`).
   - `app.current_sapp() -> path | nil`, `app.set_active_dir(dir)`, `app.read_asset(section_path) -> data | (nil, err)`.
@@ -886,11 +899,14 @@ Preloaded automatically in Olympus OS mode:
     3. Global module cache (`loaded_modules[mod_name]`)
     4. Library roots (`.lua` flat/slashed, then `<mod>.slib` entry): `user://lib/`, `sys://lib/`, `rom://lib/`
     5. Multi-module `.slib` submodule lookup when `mod_name` is `<pkg>.<sub>`: checks `<mount>lib/<pkg>.slib` for `/<sub/path>.luab`, `/<sub/path>.lua`, `/<sub/path>/init.luab`, then `/<sub/path>/init.lua` across `user://`, `sys://`, and `rom://` (auto-detecting `\27Lua` bytecode vs. source).
-- **`ui` (`ui.slib`):**
-  - Core: `ui.create_window(opts)`, `ui.remove_window(id)`, `ui.focus_window(id)`, `ui.has_window(id)`, `ui.list_windows()` (each entry: `{ id, title, visible, minimized, maximized, fullscreen, active, workspace, sticky, w, h, perf_cyc, perf_mem_kb, win }`), `ui.sample_system_metrics([force])` (`{ cpu_pct, cpu_avg_cyc, vdp_pct, vdp_avg_cyc, scp_pct, scp_avg_cyc, mem_pct, mem_used_kb, mem_limit_kb, heap_peak_kb, proc_count, task_count, win_count }` using delta/EMA smoothing on cycle loads and instantaneous live `sys.memory_info()` + child process memory), `ui.mark_dirty()`, `ui.mark_canvas_dirty()`, `ui.alert(title, msg, [type="info"|"warning"|"danger"])`, `ui.confirm(opts)` (`{ title, requester, tool_name, reason, rows, confirm_label, cancel_label, on_approve, on_decline }`), `ui.dismiss_confirm(choice)`, `ui.show_context_menu(x, y, items)`, `ui.set_cursor(kind)` (`arrow|hand|ibeam|move|resize_nwse|wait`), `ui.set_game_mode(enable, [win])`, `ui.set_font(mode, persist)` / `ui.get_font_mode()`, `ui.switch_workspace(1..4)`, `ui.get_clipboard()` / `ui.set_clipboard(text)`.
-  - **`ui.create_window(opts)` Options:** `title`, `x` (`60`), `y` (`60`), `w` (`320`), `h` (`200`), `min_w` (`160`), `min_h` (`100`), `closable` (`true`), `resizable` (`true`), `workspace`, `sticky`, `frameless`, `skip_taskbar`, `close_on_blur`, `game_mode`, `live_canvas` (`false`; opt-in for periodic 15 Hz `on_draw` polling without `on_60hz_frame`).
+- **`ui` (`ui.slib` — see also [Appendix A.13](#a13-olympus-ui-framework-v2-milestones-18)):**
+  - Core: `ui.create_window(opts)`, `ui.remove_window(id)`, `ui.focus_window(id)`, `ui.has_window(id)`, `ui.list_windows()` (each entry: `{ id, title, visible, minimized, maximized, fullscreen, active, workspace, sticky, w, h, perf_cyc, perf_mem_kb, win }`), `ui.sample_system_metrics([force])` (`{ cpu_pct, cpu_avg_cyc, vdp_pct, vdp_avg_cyc, scp_pct, scp_avg_cyc, mem_pct, mem_used_kb, mem_limit_kb, heap_peak_kb, proc_count, task_count, win_count }`), `ui.mark_dirty()`, `ui.mark_canvas_dirty()`, `ui.alert(title, msg, [type="info"|"warning"|"danger"])`, `ui.confirm(opts)` (`{ title, requester, tool_name, reason, rows, confirm_label, cancel_label, on_approve, on_decline }`), `ui.dismiss_confirm(choice)`, `ui.show_context_menu(x, y, items, [opts])` *(auto-scrollable overflow + optional `opts.search = true` live filter)*, `ui.set_cursor(kind)` (`arrow|hand|ibeam|move|resize_ns|resize_ew|resize_nwse|resize_nesw|wait`), `ui.set_game_mode(enable, [win])`, `ui.set_font(mode, persist)` / `ui.get_font_mode()` / `ui.measure_text(text, [font_w], [line_h])`, `ui.validate_theme(theme)` / `ui.preview_theme(name)` / `ui.commit_theme()` / `ui.cancel_theme_preview()`, `ui.get_resize_zone(win, px, py)` / `ui.detect_snap(win, [prev_snap])`, `ui.switch_workspace(1..4)`, `ui.get_clipboard()` / `ui.set_clipboard(text)`.
+  - **`ui.create_window(opts)` Options:** `title`, `x` (`60`), `y` (`60`), `w` (`320`), `h` (`200`), `min_w` (`160`), `min_h` (`100`), `max_w`, `max_h`, `closable` (`true`), `resizable` (`true`), `workspace`, `sticky`, `frameless`, `skip_taskbar`, `close_on_blur`, `parent_id`, `game_mode`, `live_canvas` (`false`; opt-in for periodic 15 Hz `on_draw` polling without `on_60hz_frame`).
   - **Window Callbacks:** `on_draw(win, cx, cy, cw, ch)`, `on_60hz_frame(win)`, `on_background_tick(win)`, `on_resize(win, nw, nh)`, `on_click(win, lx, ly)`, `on_mouse_down(win, lx, ly, "left")`, `on_mouse_move(win, lx, ly, captured)`, `on_mouse_up(win, lx, ly, "left")`, `on_hover(win, lx, ly) -> cursor?`, `on_scroll(win, wx, wy, lx, ly)`, `on_right_click(win, lx, ly, px, py)`, `on_key(win, key, is_special)`, `on_close(win)`, `on_exit_fullscreen(win)`.
-  - **Window Methods & Widgets:** `win:client_rect()`, `win:fit_rect(sw, sh, mode)`, `win:apply_layout()`, `win:set_fullscreen(bool)`, `win:toggle_fullscreen()`, `win:snap("left"|"right"|"max")`, `win:maximize()`, `win:resize(nw, nh)`, `win:close()` *(invokes `on_close`, clears window/cache state, and runs `sys.gc()` on non-frameless windows)*, `win:add_button(label, x, y, w, h, on_click)` *(note: `on_click` receives `win`)*, `win:add_label(text, x, y, col, max_w)`, `win:add_text_input(text, x, y, w, h, on_change, on_submit)`, `win:add_scroll_text(text, x, y, w, h, col)`, `win:add_panel(x, y, w, h, border, bg)`, `win:add_scrollbar(opts)`.
+  - **Window Methods, Widgets & Layout Containers:**
+    - Geometry & lifecycle: `win:client_rect()`, `win:fit_rect(sw, sh, mode)`, `win:apply_layout()`, `win:set_state("normal"|"maximized"|"snapped_left"|"snapped_right"|"fullscreen")`, `win:set_fullscreen(bool)`, `win:toggle_fullscreen()`, `win:snap("left"|"right"|"max")`, `win:maximize()`, `win:resize(nw, nh)`, `win:close()` *(re-entrancy safe; cancels drag/resize/capture, closes child modals, invokes `on_close`, and runs `sys.gc()` on non-frameless windows)*.
+    - Widgets (all support `:set_enabled(bool)`, `:set_visible(bool)`, `:set_position(x, y)`, `:set_size(w, h)`, `:set_tooltip(text)`, `:destroy()`): `win:add_button(label, x, y, w, h, on_click)`, `win:add_label(text, x, y, col, max_w)`, `win:add_text_input(text, x, y, w, h, on_change, on_submit)`, `win:add_scroll_text(text, x, y, w, h, col)`, `win:add_scrollbar(opts)`, `win:add_checkbox(opts)`, `win:add_toggle(opts)`, `win:add_radio(opts)`, `win:add_slider(opts)`, `win:add_progress_bar(opts)`, `win:add_dropdown(opts)`, `win:add_listbox(opts)`.
+    - Layout containers: `win:add_panel(x_or_opts, ...)`, `win:add_row(opts)`, `win:add_column(opts)`, `win:add_grid(opts)` (auto-reflow on resize).
 
 ---
 
@@ -1683,3 +1699,26 @@ Key reliability, window-management, widget, layout, and theming upgrades in `rom
 - **Scrollable & Searchable Dropdowns + Toolbar Overflow**:
   - `ui.show_context_menu(x, y, items, opts)` supports automatic screen-bound scrolling (`^`/`v`, wheel, `↑`/`↓`/`Enter`), optional edge-slotted live search (`opts.search = true`), and `tag`/`sub` details.
   - `ui_kit.toolbar` automatically collapses overflowing items into a trailing `>>` dropdown.
+
+### A.14 Standalone Builds & Host API v1.0.0 (`at32-deploy`, `host.*`, `storage.*`, `config.*`)
+
+The same `.sapp` game or application can run inside **Olympus OS** or ship as a self-contained **Standalone Build** without changing its Lua code (`crates/at32-core/src/host/standalone.rs`, `crates/at32-core/src/bin/at32_deploy.rs`, `crates/at32-script/src/api/host.rs`):
+
+- **Deployment Tool (`at32-deploy`):**
+  - `at32-deploy validate <standalone.toml>` — validates `standalone.toml` (`schema_version = 1`, `[application]`, `[target]`, `[branding]`, `[standalone]`, `[host]`) and verifies the referenced `.sapp` package (rejects `.slib`).
+  - `at32-deploy build <standalone.toml> [--out <dir>] [--runtime-bin <path>]` — produces a distributable folder under `dist/<executable_name>/` containing the branded runtime binary, `.sapp` payload, and `standalone.toml`.
+  - `at32-deploy inspect <dist_game_dir>` / `at32-deploy clean <standalone.toml> [--out <dir>]`.
+  - Runtime auto-detects `standalone.toml` next to the executable (or accepts `--standalone <path>`), booting directly into the packaged `.sapp` with `FileHostBackend` instead of BIOS/Olympus when `show_bios = false` and `show_olympus = false`.
+- **Host Capabilities (`at32-services`):**
+  - `Capability::StorageGame` — gates `storage.*` and `config.*` persistence.
+  - `Capability::HostWindow` — gates `host.window.*` and `host.display.*` mutations.
+  - `Capability::HostAudio` — gates `host.audio.*` mutations (separate from Syrinx APU synthesis).
+- **Guest Host API v1.0.0 (`app.*`, `host.*`, `storage.*`, `config.*`):**
+  - **`app`:** `app.get_identity() -> { id, name, version, environment }`, `app.get_version()`, `app.get_environment() -> "olympus"|"standalone"`, `app.get_api_version() -> "1.0.0"`, `app.request_exit([code]) -> "applied"|"pending"|(nil, err)`, plus event helpers `app.on_suspend(fn)`, `app.on_resume(fn)`, `app.on_shutdown(fn)`, `app.on_focus(fn)`.
+  - **`host.window`:** `get_info() -> { mode, width, height, focused, monitor_index, resizable, title }`, `set_mode("windowed"|"borderless"|"fullscreen")`, `set_size(w, h)`, `set_title(title)`.
+  - **`host.display`:** `get_info() -> { physical_width, physical_height, virtual_width, virtual_height, scale_factor, vsync, scaling, frame_rate_limit, refresh_rate_hz, monitor_count }`, `set_vsync(bool)`, `set_scaling("integer"|"fit"|"fill"|"stretch")`, `set_frame_rate_limit(fps|nil)`.
+  - **`host.audio`:** `get_info() -> { volume, muted, supported }`, `get_volume()`, `set_volume(0.0..1.0)`, `is_muted()`, `set_muted(bool)`.
+  - **`host.events`:** `poll() -> event[]`, `on(event_type, fn)`, `dispatch() -> count`.
+  - **`storage` (namespaced save slots):** `save(slot, data, [format_version = 1]) -> (true, meta) | (nil, err)`, `load(slot) -> (data, format_version) | (nil, err)`, `delete(slot) -> bool | (nil, err)`, `exists(slot) -> bool`, `list() -> meta[]`.
+  - **`config` (typed JSON key/value store):** `get(key, [default]) -> val`, `set(key, val) -> true | (nil, err)`, `delete(key) -> bool | (nil, err)`, `keys() -> string[]`, `flush() -> true | (nil, err)`.
+
