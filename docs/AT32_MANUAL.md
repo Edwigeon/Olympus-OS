@@ -1640,5 +1640,20 @@ Reusable toolbar & palette strip system exported from `rom://lib/ui_kit.slib` (`
   - Manages any number of toolbars stacked outer-edge inward across all 4 edges.
   - Methods: `dock:add(bar [, index])`, `dock:remove(id)`, `dock:find(id)`, `dock:set_visible(id, bool)` (collapses space automatically), `dock:move(id, new_edge [, index])` (runtime re-dock + automatic dropdown flip), `dock:layout(rx, ry, rw, rh) -> cx, cy, cw, ch`, `dock:content_rect()`, `dock:draw(ui, vdp)`, `dock:on_mouse_move(px, py) -> tip`, `dock:on_mouse_down(px, py, btn, ui)`.
 
+### A.12 Cooperative OS Services, System Hotkeys & Multi-Line Selection
+- **Cooperative OS Services (`sys://services/`):**
+  - Managed via `sys://services/services.conf` (`name|trigger|interval_or_topic|group|enabled|script`) and loaded once on Desktop boot by `sys://services/loader.lua` (skipped automatically during Bare-Shell Game Mode).
+  - **Enabled Tier-1 `SYS` services:** `sys.notify` (`notify.push`), `sys.crash_watch` (`crash.captured` → `ram://crash_counts.json`), `sys.prefs_sync` (`prefs.changed`), `sys.ram_trim` (`timer` `60000` ms, >85% GC watchdog), `sys.health_snapshot` (`diag.snapshot` → `ram://health.json`).
+  - **Opt-in Tier-2 services (disabled by default):** `emporium.update_check` (`timer` `3600000` ms), `pegasus.mail_check` (`mail.check`, vault-unlock aware, zero mail caching).
+  - Shell control: `svc [list | start <name> | stop <name> | wake <name> [payload] | emit <topic> [payload] | reload]`.
+  - `crash.capture()` emits `service.emit("crash.captured", entry)` automatically.
+- **In-Process Hotkeys Dispatch (`_G.hotkeys` in `std.slib`):**
+  - `hotkeys.bind(combo, fn [, opts])`, `hotkeys.unbind(combo)`, `hotkeys.dispatch(combo, win [, ctx])`.
+  - Default bindings route to standard window hooks (`ctrl+s` → `on_save`, `ctrl+c` → `on_copy`, `ctrl+x` → `on_cut`, `ctrl+v` → `on_paste`, `ctrl+a` → `on_select_all`, `ctrl+z` → `on_undo`, `ctrl+y` → `on_redo`, `ctrl+f` → `on_find`, `ctrl+w` → `on_close_hotkey`).
+  - Apps opt out (`win.hotkey_overrides["ctrl+c"] = false`) or override with a function. Wired directly in `ui/input.lua` before `w.on_key`.
+- **Multi-Line Text Selection (`ui_kit.selection`):**
+  - Reusable line-array selection & highlight helper (`selection.new()`): `start(line, col)`, `extend(line, col)`, `finish()`, `clear()`, `select_all(lines)`, `normalized()`, `get_text(lines)`, `hit_pos(...)`, and `draw(...)`.
+
+
 
 
