@@ -47,6 +47,11 @@
    - [5.5 Example: VFS Persistent Save / Load (`fs.*` & `user://`)](#55-example-vfs-persistent-save--load-fs--user)
    - [5.6 Example: Isolated Background Process & IPC Messaging (`proc.*` / `ipc.*`)](#56-example-isolated-background-process--ipc-messaging-proc--ipc)
    - [5.7 Building, Packaging & Testing (Windows MSVC & `scpkg` Toolchain)](#57-building-packaging--testing-windows-msvc--scpkg-toolchain)
+   - [5.8 Example: Atomic Multi-File Saves & Swaps (`fs.commit_batch` & `fs.swap`)](#58-example-atomic-multi-file-saves--swaps-fscommit_batch--fsswap)
+   - [5.9 Example: Zero-Idle Background Services & Fair-Share Tasks (`service.*` & `task.*`)](#59-example-zero-idle-background-services--fair-share-tasks-service--task)
+   - [5.10 Guide: Bare-Shell Game Mode & Direct-from-Shell UI Apps](#510-guide-bare-shell-game-mode--direct-from-shell-ui-apps)
+   - [5.11 Guide: Intent Routing, Capabilities & Crash Capsules (`ui.intents`, `ui.perms`, `crash.*`)](#511-guide-intent-routing-capabilities--crash-capsules-uiintents-uiperms-crash)
+   - [5.12 Guide: Publishing to Emporium & Ed25519 Release Signing](#512-guide-publishing-to-emporium--ed25519-release-signing)
 6. [Appendix: Recent Olympus OS Subsystems & APIs](#appendix-recent-olympus-os-subsystems--apis)
 
 ---
@@ -1104,6 +1109,135 @@ cargo test -p at32-lua-sys -p at32-scx -p at32-scx-runtime -p at32-scx-compiler 
 cargo test -p at32-script
 cargo test -p at32-core --test package_runtime_conformance --test manual_examples_verification --test boot_sapp_package --test process_model_phase1 --test os_shell_and_hotkeys_verification --test virtual_budget_conformance
 ```
+
+### 5.8 Example: Atomic Multi-File Saves & Swaps (`fs.commit_batch` & `fs.swap`)
+
+Use host-side atomic VFS primitives whenever updating multiple related files (e.g. a savegame + checksum/index) so a crash or quota failure never leaves half-written state on disk:
+
+```lua
+local data = require("data")
+local crypto = require("crypto")
+
+local save_json = data.json.encode({ level = 7, hp = 95, gold = 420 })
+local meta_json = data.json.encode({ sha256 = crypto.sha256(save_json), slot = 1 })
+
+-- All-or-nothing batch write + stale temp cleanup (rolls back on any error)
+local count, err = fs.commit_batch({
+    { path = "user://saves/slot1.json", data = save_json },
+    { path = "user://saves/slot1.meta", data = meta_json },
+    { path = "user://saves/slot1.tmp",  delete = true },
+})
+assert(count == 3, "Atomic save failed: " .. tostring(err))
+
+-- Atomically swap two save slots on the same writable mount
+local ok, swap_err = fs.swap("user://saves/slot1.json", "user://saves/slot2.json")
+assert(ok == true, "Slot swap failed: " .. tostring(swap_err))
+```
+
+### 5.9 Example: Zero-Idle Background Services & Fair-Share Tasks (`service.*` & `task.*`)
+
+For periodic or event-driven daemons (sync, notifications, telemetry), register a zero-idle **service** instead of polling inside a tight `task.spawn` loop. Services consume zero cycles while sleeping and automatically pause during Bare-Shell Game Mode:
+
+```lua
+-- Register a zero-idle timer service (wakes every 30 seconds, 0 cycles while sleeping)
+service.register("my.sync", function(_payload, svc)
+    crash.log_event("my.sync", "wake #" .. tostring(svc.wakes))
+    -- Perform lightweight incremental work here
+end, {
+    group = "USR",
+    trigger = "timer",
+    interval_ms = 30000,
+    max_restarts = 3,
+    backoff_ms = 2000,
+})
+
+-- Topic-triggered service (wakes only when service.emit("my.event", ...) fires)
+service.register("my.notifier", function(payload)
+    print("Notification: " .. tostring(payload))
+end, { group = "USR", trigger = "topic", topic = "my.event" })
+
+service.emit("my.event", "Save complete")
+
+-- Long-running pure-Lua work: yield cooperatively under background fair-share budget (25%)
+local tid = task.spawn(function()
+    for i = 1, 500 do
+        -- heavy chunk step...
+        if (i % 10) == 0 then task.yield() end
+    end
+end, "background_indexer")
+task.set_priority(tid, "background") -- keeps foreground UI (65% share) responsive
+```
+
+### 5.10 Guide: Bare-Shell Game Mode & Direct-from-Shell UI Apps
+
+Olympus OS supports two complementary full-screen bare-shell paths with zero desktop overhead:
+
+1. **Games (`is_game = true`):**
+   - Set `is_game = true` in `package.toml` (or launch any script/package with `run --game <path>` or Clio's **Run → Run (Game Mode)**).
+   - When launched from Olympus Desktop or Emporium, `app.launch` automatically calls `desktop.unload({ return_to = "desktop" })`, pauses background services (`service.pause_for_game(true)`), wipes `term` and all VDP planes (`plane1_world`, `plane2_detail`, `plane3_interface`), and spawns the game as an exclusive foreground process.
+   - When the game exits (or traps), `sh.tick()` unpauses services, captures a crash capsule if it faulted, and consumes `ram://game_mode_return.json` to reload Desktop (or reopen Clio on the edited file when launched from Clio).
+   - Launching directly from the bare shell (`run mygame.sapp`) wipes all shell text before frame 1 and drops cleanly back to the shell prompt on exit.
+
+2. **UI `.sapp` Apps Direct from Bare Shell (Standalone UI Harness):**
+   - Standard `ui.slib` apps require **zero code changes** to run directly from the bare shell (`run edit.sapp`, `run emporium.sapp`, `run sysmon.sapp`, etc.).
+   - When `ui.create_window(...)` runs with no active desktop, `ui.enter_standalone_mode(win)` clears shell text, maximizes the primary window to `720×432`, binds `_G.at32_tick` / `_G.at32_render`, and exits cleanly (`sys.exit(0)`) when the last window closes.
+
+### 5.11 Guide: Intent Routing, Capabilities & Crash Capsules (`ui.intents`, `ui.perms`, `crash.*`)
+
+- **Open files/URLs via intents instead of hardcoded app paths:**
+  ```lua
+  local ui = require("ui")
+  ui.intents.open("user://Documents/notes.md")   -- dispatches to Clio or user's registered handler
+  ui.intents.view("user://Pictures/hero.simg")   -- dispatches to Helios Viewer
+  ```
+- **Check live capability grants before sensitive actions:**
+  ```lua
+  local ui = require("ui")
+  if ui.perms and not ui.perms.has("my.app", "FsWrite", "user://Pictures/") then
+      ui.alert("PERMISSION REQUIRED", "Grant FsWrite on user://Pictures/ in Athena Settings.", "warning")
+      return
+  end
+  ```
+- **Record breadcrumbs for deterministic crash capsules:**
+  ```lua
+  crash.log_event("my.app", "loaded level 4")
+  -- Any unhandled task/service/process trap automatically writes a .crash capsule
+  -- under user://.local/state/crashes/ with traceback, cycle/VRAM/heap snapshot, and recent events.
+  ```
+
+### 5.12 Guide: Publishing to Emporium & Ed25519 Release Signing
+
+To distribute a `.sapp` or `.slib` via an Emporium repository (such as `Edwigeon/Olympus-OS`):
+
+1. **Build & verify the release archive:**
+   ```bash
+   cargo run -p at32-package --bin scpkg -- pack --project ./my_app --out my_app.sapp --profile release
+   cargo run -p at32-package --bin scpkg -- verify my_app.sapp
+   cargo run -p at32-package --bin scpkg -- inspect my_app.sapp
+   ```
+2. **Compute exact size and SHA-256:**
+   ```bash
+   sha256sum my_app.sapp
+   stat -c "%s" my_app.sapp
+   ```
+3. **(Recommended) Sign with Ed25519:**
+   - Generate a keypair offline (`scpkg keygen publisher.key`; never commit private keys).
+   - Sign the canonical domain-separated payload:
+     - Package: `AT32-SAPP-SIG-V1:<lowercase-sha256-of-artifact>`
+     - Catalogue: `AT32-REPO-SIG-V1:<lowercase-sha256-of-catalog.json>`
+   - Embed the signature envelope in `catalog.json`:
+     ```json
+     "signature": {
+       "key_id": "olympus-official-2026",
+       "algorithm": "ed25519",
+       "value": "<128-hex-char Ed25519 signature>"
+     }
+     ```
+   - Clients verify the signature in the Rust host TCB via `sys.verify_ed25519(pubkey_hex, payload, sig_hex)` through `emporium.trust` (which strictly rejects algorithm downgrades).
+4. **Validate before pushing:**
+   ```bash
+   python3 scripts/validate_catalog.py
+   ```
 
 ---
 
