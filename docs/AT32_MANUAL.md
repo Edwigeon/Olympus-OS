@@ -613,7 +613,7 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 | **Deterministic PRNG** | `rom://lib/random.slib` | `system.lib.random` | Seeded `SplitMix32` / `Xorshift32` PRNG (`new`, `int`, `float`, `range`, `bool`, `pick`, `shuffle`, `weighted`) |
 | **Cryptography** | `rom://lib/crypto.slib` | `system.lib.crypto` | Pure Lua 5.4 `sha256`, `hmac_sha256`, `crc32`, `fnv1a`, `chacha20`, `hex_encode/decode`, `constant_time_eq` |
 | **Compression** | `rom://lib/zro.slib` | `system.lib.zro` | Streaming `ZRO2` archiver (`SC-47`), `compress`/`decompress` (`ZRO1` LZSS), and `compress_rle`/`decompress_rle` (`ZR1R` RLE) |
-| **Extended UI Kit** | `rom://lib/ui_kit.slib` | `system.lib.ui_kit` | `ui_kit.{layout, widgets, dialogs, anim, color}` |
+| **Extended UI Kit** | `rom://lib/ui_kit.slib` | `system.lib.ui_kit` | `ui_kit.{layout, widgets, dialogs, anim, color, toolbar}` |
 | **System Kit** | `rom://lib/sys_kit.slib` | `system.lib.sys_kit` | `sys_kit.{path, shparse, prefs, notify, perms}` |
 | **Network Kit** | `rom://lib/net_kit.slib` | `system.lib.net_kit` | `net_kit.{http, cache}` |
 | **Storage Kit** | `rom://lib/store.slib` | `system.lib.store` | `store.vfs` |
@@ -1629,5 +1629,16 @@ Minimal, stateless email reader (`rom://apps/pegasus.sapp`, manifest ID `system.
   - Vault: `mail.unlock_vault(passphrase, [vpath])`, `mail.lock_vault()`, `mail.vault_status()`, `mail.list_accounts()`, `mail.save_account(profile, [secret])`, `mail.remove_account(id)`, `mail.is_account_authenticated(id)`.
   - Transport: `mail.connect_test(account_id)`, `mail.list_folders(account_id)`, `mail.fetch_headers(account_id, folder, [offset], [limit])`, `mail.fetch_body(account_id, folder, uid)`, `mail.fetch_attachment(account_id, folder, uid, part_id, dest_vpath)`, `mail.set_flags(account_id, folder, uids, flags, [add])`, `mail.poll(req_id)`.
 - **Pegasus UI:** Starts maximized with a standardized top-bar dropdown menu (`File`, `View`, `Message`, `Accounts`, `Help`), 3-pane layout (`Folders` | `Message List` | `Reader`), smart right-click context menus, clickable URLs opening in **Apollo Browser**, and attachment download chips. Supports both Mode A (`mail.*` native IMAP) and Mode B (loopback HTTP-to-IMAP JSON bridge).
+
+### A.11 Edge-Dockable Stacked Toolbars (`ui_kit.toolbar` & `Dock`)
+Reusable toolbar & palette strip system exported from `rom://lib/ui_kit.slib` (`require("ui_kit.toolbar")`), paired with smart edge-flipping in `ui.show_context_menu` (including `prefer_up` and `prefer_left`):
+- **Single Toolbar (`toolbar.new(opts)`):**
+  - Supports `edge = "top" | "bottom" | "left" | "right"`, `id`, `visible`, `thickness`, `pad`, `gap`, and `items`.
+  - Item kinds: `button`, `menu` (dropdown with automatic screen-edge flipping), `group` (boxed button row like formatting controls), `swatch` (color palette box), `sep`, `spacer`, and `label`.
+  - Methods: `bar:layout(rx, ry, rw, rh) -> cx, cy, cw, ch`, `bar:draw(ui, vdp)`, `bar:hit_test(px, py)`, `bar:on_mouse_move(px, py) -> tip`, `bar:on_mouse_down(px, py, btn, ui)`, `bar:set_active(id, bool)`, `bar:set_disabled(id, bool)`, `bar:set_label(id, text)`, `bar:set_visible(bool)`, `bar:set_edge(edge)`.
+- **Stacked Dynamic Dock (`toolbar.new_dock([bars])`):**
+  - Manages any number of toolbars stacked outer-edge inward across all 4 edges.
+  - Methods: `dock:add(bar [, index])`, `dock:remove(id)`, `dock:find(id)`, `dock:set_visible(id, bool)` (collapses space automatically), `dock:move(id, new_edge [, index])` (runtime re-dock + automatic dropdown flip), `dock:layout(rx, ry, rw, rh) -> cx, cy, cw, ch`, `dock:content_rect()`, `dock:draw(ui, vdp)`, `dock:on_mouse_move(px, py) -> tip`, `dock:on_mouse_down(px, py, btn, ui)`.
+
 
 
