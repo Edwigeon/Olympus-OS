@@ -1657,3 +1657,29 @@ Reusable toolbar & palette strip system exported from `rom://lib/ui_kit.slib` (`
 
 
 
+
+### A.13 Olympus UI Framework v2 (Milestones 1–8)
+
+Key reliability, window-management, widget, layout, and theming upgrades in `rom://lib/ui.slib`:
+
+- **Permissions & Canonical VFS Scopes (`ui.perms`)**:
+  - `ui.perms.check(app_id, cap, vpath)` validates schemes (`scheme://`), normalizes `\`/`//`/`.`/`..` without escaping the scheme root, and enforces path-component boundaries (`user://Documents/` allows `user://Documents/file.txt` and denies `user://DocumentsPrivate/file.txt`).
+  - Denying `ui.perms.request_consent(...)` preserves all previously granted capabilities and scopes.
+- **Window Geometry, 8-Direction Resizing & Edge-Collision Snapping**:
+  - `ui.WORK_AREA`, `ui.snap_config` (`edge_threshold = 8`, `release_threshold = 18`, `enabled = true`), `ui.resize_config` (`edge_size = 5`, `corner_size = 10`, `enabled = true`).
+  - `win:set_state("normal" | "maximized" | "snapped_left" | "snapped_right" | "fullscreen")` manages restore bounds and prevents invalid state combinations.
+  - `ui.get_resize_zone(win, px, py)` + `ui.apply_resize_bounds(sb, zone, dx, dy, constraints)` implement 8-direction resizing (`n/s/e/w/nw/ne/sw/se`) preserving opposite edges on min/max clamps with matching cursors (`resize_ns`, `resize_ew`, `resize_nwse`, `resize_nesw`).
+  - `ui.detect_snap(win, prev_snap)` evaluates window bounds against `ui.WORK_AREA` with corner priority (`top-left → left`, `top-right → right`, `top → max`) and hysteresis; snapping commits on pointer release.
+- **Lifecycle Safety**:
+  - `win:close()` guards against re-entrant calls, cancels drag/resize/capture/snap previews, and closes child modal windows (`parent_id`).
+  - `ui/render.lua` snapshots `w.widgets`, skips destroyed/closing windows, and restores clip rects after custom `on_draw` callbacks.
+- **Standard Widget Contract & Controls**:
+  - Every widget provides `:set_enabled(bool)`, `:set_visible(bool)`, `:set_position(x, y)`, `:set_size(w, h)`, `:set_tooltip(text)`, and `:destroy()`.
+  - Built-in controls: `add_checkbox`, `add_toggle`, `add_radio`, `add_slider`, `add_progress_bar`, `add_dropdown`, `add_listbox`.
+- **Layout Containers**:
+  - `win:add_panel({ x, y, w, h, padding, spacing, layout })`, `win:add_row(opts)`, `win:add_column(opts)`, and `win:add_grid({ cols, spacing, padding })` reflow automatically on window resize.
+- **Theme Validation, Preview & Text Measurement**:
+  - `ui.validate_theme(theme)`, `ui.preview_theme(name)`, `ui.commit_theme()`, `ui.cancel_theme_preview()`, and `ui.measure_text(text, font_w, line_h)`.
+- **Scrollable & Searchable Dropdowns + Toolbar Overflow**:
+  - `ui.show_context_menu(x, y, items, opts)` supports automatic screen-bound scrolling (`^`/`v`, wheel, `↑`/`↓`/`Enter`), optional edge-slotted live search (`opts.search = true`), and `tag`/`sub` details.
+  - `ui_kit.toolbar` automatically collapses overflowing items into a trailing `>>` dropdown.
