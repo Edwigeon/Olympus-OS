@@ -53,6 +53,10 @@
    - [5.11 Guide: Intent Routing, Capabilities & Crash Capsules (`ui.intents`, `ui.perms`, `crash.*`)](#511-guide-intent-routing-capabilities--crash-capsules-uiintents-uiperms-crash)
    - [5.12 Guide: Publishing to Emporium & Ed25519 Release Signing](#512-guide-publishing-to-emporium--ed25519-release-signing)
    - [5.13 Guide: Syrinx APU Sound Design, OS/UI Chimes & `audio_kit.slib`](#513-guide-syrinx-apu-sound-design-osui-chimes--audio_kitslib)
+   - [5.14 Demo: Procedural Terrain & Chime Showcase (`noise.slib`, `random.slib`, `audio_kit.slib`)](#514-demo-procedural-terrain--chime-showcase-noiseslib-randomslib-audio_kitslib)
+   - [5.15 Demo: Atomic Save, Compression & Crypto Verification (`data.slib`, `zro.slib`, `crypto.slib`)](#515-demo-atomic-save-compression--crypto-verification-dataslib-zroslib-cryptoslib)
+   - [5.16 Demo: Syrinx APU Chime Soundboard (`ui.slib`, `audio_kit.slib`)](#516-demo-syrinx-apu-chime-soundboard-uislib-audio_kitslib)
+   - [5.17 Demo: Shell & Terminal Interaction (`term` ANSI CSI, `sh`, `fs`)](#517-demo-shell--terminal-interaction-term-ansi-csi-sh-fs)
 6. [Appendix: Recent Olympus OS Subsystems & APIs](#appendix-recent-olympus-os-subsystems--apis)
 
 ---
@@ -1295,6 +1299,259 @@ chimes.play_arpeggio("lead", { "A4", "C5", "E5", "A5" }, 65, 0.18, 0.4)
   audio.push_pcm(table.concat(buf), "u8")
   ```
 - **Music tracks (`.lpsq` / `.wav`):** Convert MIDI tracks into compact `.lpsq` sequences with `audconv song.mid user://song.lpsq --tps 60` (or `scpkg convert-midi`) and play them with `audio.play_music("user://song.lpsq", true)`.
+
+### 5.14 Demo: Procedural Terrain & Chime Showcase (`noise.slib`, `random.slib`, `audio_kit.slib`)
+
+Generates a deterministic 40×14 ANSI-colored heightmap using `noise.fbm2d` and `random.new(seed)`, selects a biome with weighted selection, and plays a notification chime when complete:
+
+```lua
+local noise     = require("noise")
+local random    = require("random")
+local audio_kit = require("audio_kit")
+
+local SEED = 421337
+local W, H = 40, 14
+
+local rng = random.new(SEED)
+local biome = rng:weighted({
+    { value = "Aegean Coast",   weight = 3 },
+    { value = "Arcadian Woods", weight = 3 },
+    { value = "Spartan Peaks",  weight = 2 },
+    { value = "Helios Dunes",   weight = 2 },
+})
+
+local function glyph_for(h)
+    if h < 0.30 then return "~", "\27[34m" end -- water
+    if h < 0.40 then return ".", "\27[33m" end -- sand / shore
+    if h < 0.62 then return ",", "\27[32m" end -- grass / plains
+    if h < 0.78 then return "^", "\27[37m" end -- hills
+    return "A", "\27[1;37m"                    -- peaks
+end
+
+term.print("\27[1;36m=== SLIB TERRAIN SYNTH DEMO ===\27[0m")
+term.print("Seed: " .. tostring(SEED) .. "  |  Biome: " .. tostring(biome))
+term.print("")
+
+local water, land, peaks = 0, 0, 0
+for y = 0, H - 1 do
+    local row = {}
+    for x = 0, W - 1 do
+        local h = noise.fbm2d(x * 0.14, y * 0.22, 3, 2.0, 0.5, SEED)
+        local n = math.max(0.0, math.min(1.0, (h + 1.0) * 0.5))
+        local ch, col = glyph_for(n)
+        if n < 0.30 then
+            water = water + 1
+        elseif n < 0.78 then
+            land = land + 1
+        else
+            peaks = peaks + 1
+        end
+        row[#row + 1] = col .. ch
+    end
+    term.print(table.concat(row) .. "\27[0m")
+end
+
+local spawn_x = rng:int(1, W)
+local spawn_y = rng:int(1, H)
+term.print("")
+term.print(string.format("Tiles: water=%d land=%d peaks=%d | Spawn=(%d,%d)", water, land, peaks, spawn_x, spawn_y))
+
+if audio_kit and audio_kit.chimes then
+    audio_kit.chimes.notify(0.35)
+end
+```
+
+### 5.15 Demo: Atomic Save, Compression & Crypto Verification (`data.slib`, `zro.slib`, `crypto.slib`)
+
+Serializes game state with `data.json`, compresses it with `zro.compress_rle`, computes `crypto.sha256` and `crypto.hmac_sha256`, commits both files atomically via `fs.commit_batch`, reloads and verifies with `crypto.constant_time_eq`, then cleans up:
+
+```lua
+local data   = require("data")
+local zro    = require("zro")
+local crypto = require("crypto")
+
+local SAVE_PATH = "ram://demo_save.zr1r"
+local META_PATH = "ram://demo_save.meta.json"
+local SECRET    = "olympus-demo-local-key"
+
+term.print("\27[1;36m=== SLIB SECURE ARCHIVE DEMO ===\27[0m")
+
+local inventory = {}
+for i = 1, 20 do
+    inventory[i] = { item = "bronze_arrow", qty = 10, slot = i }
+end
+local state = {
+    player = "Atalanta",
+    level = 9,
+    gold = 1280,
+    region = "Arcadia",
+    inventory = inventory,
+}
+
+local raw_json = data.json.encode(state)
+local packed   = zro.compress_rle(raw_json)
+local digest   = crypto.sha256(packed)
+local mac      = crypto.hmac_sha256(SECRET, digest)
+
+local meta_json = data.json.encode({
+    sha256 = digest,
+    hmac   = mac,
+    raw_bytes = #raw_json,
+    packed_bytes = #packed,
+})
+
+local n_ops, err = fs.commit_batch({
+    { path = SAVE_PATH, data = packed },
+    { path = META_PATH, data = meta_json },
+})
+assert(n_ops == 2, "commit_batch failed: " .. tostring(err))
+
+local ratio = math.floor((#packed / math.max(1, #raw_json)) * 100)
+term.print(string.format("Saved %d B -> %d B (%d%% of original)", #raw_json, #packed, ratio))
+term.print("SHA-256: " .. digest:sub(1, 24) .. "...")
+
+local loaded_packed = assert(fs.read(SAVE_PATH))
+local loaded_meta   = data.json.decode(assert(fs.read(META_PATH)))
+local actual_sha    = crypto.sha256(loaded_packed)
+local actual_mac    = crypto.hmac_sha256(SECRET, actual_sha)
+
+assert(crypto.constant_time_eq(actual_sha, loaded_meta.sha256), "SHA-256 mismatch!")
+assert(crypto.constant_time_eq(actual_mac, loaded_meta.hmac), "HMAC mismatch!")
+
+local restored_json = assert(zro.decompress_rle(loaded_packed))
+local restored      = data.json.decode(restored_json)
+assert(restored.player == "Atalanta" and restored.level == 9 and #restored.inventory == 20)
+
+term.print("\27[32mVerified OK:\27[0m " .. restored.player .. " Lv." .. tostring(restored.level) .. " (" .. restored.region .. ")")
+
+fs.commit_batch({
+    { path = SAVE_PATH, delete = true },
+    { path = META_PATH, delete = true },
+})
+term.print("Cleaned up ram:// demo files.")
+```
+
+### 5.16 Demo: Syrinx APU Chime Soundboard (`ui.slib`, `audio_kit.slib`)
+
+Works inside Olympus Desktop **and** directly from the bare shell via the Standalone UI Harness:
+
+```lua
+local ui        = require("ui")
+local audio_kit = require("audio_kit")
+local chimes    = audio_kit.chimes
+
+local last_played = "Click any button to play a Syrinx APU sound."
+
+local win = ui.create_window({
+    title = "Syrinx Chime Board",
+    x = 120, y = 70, w = 420, h = 220,
+    min_w = 340, min_h = 190,
+})
+
+local buttons = {
+    { label = "Click",    fn = function() chimes.click() end },
+    { label = "Tick",     fn = function() chimes.tick() end },
+    { label = "Open",     fn = function() chimes.open() end },
+    { label = "Close",    fn = function() chimes.close() end },
+    { label = "Confirm",  fn = function() chimes.confirm() end },
+    { label = "Notify",   fn = function() chimes.notify() end },
+    { label = "Warn",     fn = function() chimes.warn() end },
+    { label = "Error",    fn = function() chimes.error() end },
+    { label = "Boot",     fn = function() chimes.boot() end },
+    { label = "Shutdown", fn = function() chimes.shutdown() end },
+    { label = "Pad Chd",  fn = function() chimes.play_chord("pad", { "C4", "E4", "G4", "B4" }, 0.45, 0.35) end },
+    { label = "Lead Arp", fn = function() chimes.play_arpeggio("lead", { "A4", "C5", "E5", "A5" }, 65, 0.18, 0.38) end },
+}
+
+local cols = 4
+local bw, bh = 88, 26
+local gap_x, gap_y = 8, 8
+for i, b in ipairs(buttons) do
+    local col = (i - 1) % cols
+    local row = math.floor((i - 1) / cols)
+    local x = 16 + col * (bw + gap_x)
+    local y = 44 + row * (bh + gap_y)
+    win:add_button(b.label, x, y, bw, bh, function()
+        b.fn()
+        last_played = "Played: " .. b.label
+        ui.mark_dirty()
+    end)
+end
+
+win.on_draw = function(_w, cx, cy, _cw, ch)
+    local t = ui.theme
+    vdp.draw_text("Syrinx APU OS/UI Chimes (audio_kit.chimes)", cx + 16, cy + 16, 1, t.accent or 47, 2)
+    vdp.draw_text(last_played, cx + 16, cy + ch - 24, 1, t.muted_text or t.text or 47, 2)
+end
+```
+
+### 5.17 Demo: Shell & Terminal Interaction (`term` ANSI CSI, `sh`, `fs`)
+
+Demonstrates terminal dimensions, mounted drives, live kernel/heap telemetry, ANSI SGR colors, shell pipelines (`echo` / `cat` / `grep` / `ls` / `rm`), and inline progress bars:
+
+```lua
+term.clear()
+term.print("\27[1;36m+----------------------------------------------+\27[0m")
+term.print("\27[1;36m|  AT-32 Shell & Terminal Interaction Demo     |\27[0m")
+term.print("\27[1;36m+----------------------------------------------+\27[0m")
+term.print("")
+
+local cols, rows = term.get_size()
+local mounts = fs.mounts()
+term.print(string.format("Terminal : %dx%d", cols, rows))
+term.print("Mounts   : " .. table.concat(mounts, ", "))
+
+if sys and sys.memory_info then
+    local mi = sys.memory_info()
+    local k_kb = math.floor((mi.kernel_used or 0) / 1024)
+    local k_tot = math.floor((mi.kernel_total or 0) / 1024)
+    local h_kb = math.floor((mi.vm_heap_used or mi.heap_used or 0) / 1024)
+    term.print(string.format("Kernel   : %d / %d KiB | Lua Heap: %d KiB", k_kb, k_tot, h_kb))
+end
+term.print("")
+
+local colors = {
+    { code = "31", name = "RED" },
+    { code = "32", name = "GRN" },
+    { code = "33", name = "YEL" },
+    { code = "34", name = "BLU" },
+    { code = "35", name = "MAG" },
+    { code = "36", name = "CYN" },
+}
+local swatch = {}
+for _, c in ipairs(colors) do
+    swatch[#swatch + 1] = "\27[1;" .. c.code .. "m[" .. c.name .. "]\27[0m"
+end
+term.print("ANSI SGR : " .. table.concat(swatch, " "))
+term.print("")
+
+if _G.sh and _G.sh.execute_line then
+    term.print("\27[1;33mRunning shell commands via sh.execute_line:\27[0m")
+    _G.sh.execute_line("echo alpha > ram://sh_demo.txt")
+    _G.sh.execute_line("echo olympus_os >> ram://sh_demo.txt")
+    _G.sh.execute_line("echo beta >> ram://sh_demo.txt")
+    _G.sh.execute_line("cat ram://sh_demo.txt | grep olympus")
+    _G.sh.execute_line("ls ram://")
+    _G.sh.execute_line("rm ram://sh_demo.txt")
+else
+    term.print("Shell table unavailable; running direct VFS demo.")
+    fs.write("ram://sh_demo.txt", "alpha\nolympus_os\nbeta\n")
+    term.print(fs.read("ram://sh_demo.txt") or "")
+    fs.delete("ram://sh_demo.txt")
+end
+
+term.print("")
+if term.replace_progress then
+    for pct = 0, 100, 25 do
+        local filled = math.floor(pct / 5)
+        local bar = "[" .. string.rep("#", filled) .. string.rep("-", 20 - filled) .. "] " .. pct .. "%"
+        term.replace_progress("Progress: " .. bar, pct == 0)
+    end
+else
+    term.print("Progress: [####################] 100%")
+end
+term.print("\27[32mDone!\27[0m")
+```
 
 ---
 
