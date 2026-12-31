@@ -47,6 +47,7 @@
    - [5.5 Example: VFS Persistent Save / Load (`fs.*` & `user://`)](#55-example-vfs-persistent-save--load-fs--user)
    - [5.6 Example: Isolated Background Process & IPC Messaging (`proc.*` / `ipc.*`)](#56-example-isolated-background-process--ipc-messaging-proc--ipc)
    - [5.7 Building, Packaging & Testing (Windows MSVC & `scpkg` Toolchain)](#57-building-packaging--testing-windows-msvc--scpkg-toolchain)
+6. [Appendix: Recent Olympus OS Subsystems & APIs](#appendix-recent-olympus-os-subsystems--apis)
 
 ---
 
@@ -263,8 +264,8 @@ Native costs are deterministic functions of work performed (bytes, pixels, verti
 
 | Address Range | Partition | Capacity | Access / Privilege |
 | :--- | :--- | :--- | :--- |
-| `0x0000_0000 .. 0x001F_FFFF` | Kernel / BIOS Reserved SysRAM | `2 MiB` | `KERNEL_RW` (`PrivilegeLevel::Kernel`) |
-| `0x0020_0000 .. 0x01FF_FFFF` | Application Working SysRAM | `30 MiB` (`32 MiB` total) | `APPLICATION_RW` (`PrivilegeLevel::Application`) |
+| `0x0000_0000 .. 0x0007_FFFF` | Kernel / BIOS Reserved SysRAM | `512 KiB` | `KERNEL_RW` (`PrivilegeLevel::Kernel`) |
+| `0x0008_0000 .. 0x01FF_FFFF` | Application Working SysRAM | `31.5 MiB` (`32 MiB` total) | `APPLICATION_RW` (`PrivilegeLevel::Application`) |
 | `0x0200_0000 .. 0x02BF_FFFF` | Dedicated Prisma VDP VRAM Window | `12 MiB` | `APPLICATION_RW` |
 | `0x0300_0000 .. 0x03FF_FFFF` | Hardware MMIO Registers | `16 MiB` | `APPLICATION_RW` (per-register R/W) |
 | `0xFF00_0000 .. 0xFFFF_FFFF` | Aegis Firmware / BIOS ROM Window | `16 MiB` | `KERNEL_RO` (reads `0xFF`) |
@@ -293,8 +294,8 @@ Unmapped gaps (`0x02C0_0000..0x02FF_FFFF` and `0x0400_0000..0xFEFF_FFFF`) fault 
 #### Bus Rules, Partition Allocators, Domain Managers & Lua Heap Ceilings
 - **Endianness & Alignment:** Little-endian. `Byte` (1 B) unaligned; `HalfWord` (2 B) requires `addr & 1 == 0`; `Word` (4 B) requires `addr & 3 == 0`. Fault check order: `MisalignedAccess` → `UnmappedAddress` → `ReadOnlyViolation` → `PrivilegeViolation`.
 - **SysRAM Partitioned Allocators (`hw/bus/ram.rs`):** Both partitions share the single `32 MiB` guest SysRAM backing array (strictly separate from Prisma VDP's dedicated `12 MiB` VRAM) under independent allocation authorities:
-  - **Kernel Partition (`2 MiB`, `0x0000_0000 .. 0x001F_FFFF`):** Managed by `KernelRamAllocator` with 9 attributed categories (`kernel_core`, `process_management`, `scheduler`, `ipc`, `system_services`, `filesystem`, `hardware_state`, `reserved`, `other`), optional guard words, free-block coalescing, high-water peak tracking, and `PrivilegeLevel::Kernel`-only enforcement. Host-side Rust `Vec`/`HashMap` heap allocations are never counted as guest Kernel RAM.
-  - **Application Partition (`30 MiB`, `0x0020_0000 .. 0x01FF_FFFF`):** Managed by `SystemRam` with 4-byte alignment, coalescing free blocks, `((gen << 16) | slot)` generational handles (preventing stale handles and double-free reuse across wrap-around), per-process ownership & quota enforcement (`create_owned_memory_bridge`), and automatic reclamation (`free_by_owner`) on process exit, termination, or crash.
+  - **Kernel Partition (`512 KiB`, `0x0000_0000 .. 0x0007_FFFF`):** Managed by `KernelRamAllocator` with 9 attributed categories (`kernel_core`, `process_management`, `scheduler`, `ipc`, `system_services`, `filesystem`, `hardware_state`, `reserved`, `other`), optional guard words, free-block coalescing, high-water peak tracking, and `PrivilegeLevel::Kernel`-only enforcement. Host-side Rust `Vec`/`HashMap` heap allocations are never counted as guest Kernel RAM.
+  - **Application Partition (`31.5 MiB`, `0x0008_0000 .. 0x01FF_FFFF`):** Managed by `SystemRam` with 4-byte alignment, coalescing free blocks, `((gen << 16) | slot)` generational handles (preventing stale handles and double-free reuse across wrap-around), per-process ownership & quota enforcement (`create_owned_memory_bridge`), and automatic reclamation (`free_by_owner`) on process exit, termination, or crash.
 - **Subsystem Domain Managers (`VramManager`, `RomManager`):**
   - **Dedicated VRAM (`12 MiB`):** Pre-registers Plane 1 (`69,120 B`), Plane 2 (`349,920 B`), Plane 3 (`349,920 B`), and Resident Tile Bank (`1 MiB`) as overlap-protected fixed regions (`1,817,536 B` total) plus a dynamic coalescing allocator above `0x021E_0000`, keeping host backing bytes distinct from logical guest VRAM occupancy.
   - **ROM (`16 MiB` Aegis Firmware / BIOS Window):** Immutable mapping telemetry (`image_bytes`, `mapped_bytes`, `resident_bytes`, `unmapped_bytes`, `sections`) plus live `rom_access_violations` tracking on read-only/privilege faults.
@@ -436,7 +437,7 @@ Each presented frame runs `VdpMemory::swap_all()` (copying `Plane 1 back → fro
 
 - **Pointer & Modifiers:** Clamped screen coordinates `0..719 × 0..431` (`world = camera + screen / 3`), 3 mouse buttons (`0`/`"LEFT"`/`"L"`/`"PRIMARY"`, `1`/`"RIGHT"`/`"R"`/`"SECONDARY"`, `2`/`"MIDDLE"`/`"M"`), accumulated wheel `(dx, dy)` cleared each tick, and **3 keyboard modifiers** (`ctrl`, `shift`, `alt` — `super` is not tracked).
 
-### 2.7 Binary Container & Media Formats (`SCART 2.0`, `.sapp`, `.slib`, `.simg`, `.svid`)
+### 2.7 Binary Container & Media Formats (`at32-package` 2.0, `.sapp`, `.slib`, `.simg`, `.svid`)
 
 #### Unified `.sapp` / `.slib` Container (`at32-package`, Format `2.0`)
 One shared container engine (`Package` / `PackageBuilder`) backs both package kinds up to **`32 MiB`** total (`MAX_SECTION_COUNT = 4,096`, `MAX_SECTION_DECOMPRESSED_SIZE = 16 MiB`):
@@ -548,10 +549,10 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 - **All 48 Shell Built-In Commands:**
   - **System & Process (21):** `help [cmd]`, `hotkeys`, `ver`, `uptime`, `mounts`, `drives` (alias), `tasks`, `ps`, `spawn <path> [id]`, `suspend <id>`, `resume <id>`, `restart <id>`, `kill <app_id|task_#>`, `clear`, `env`, `export [K=V ...]`, `unset <VAR ...>`, `alias [k=v|k]`, `history`, `reboot`, `exit`.
   - **Filesystem & Text (15):** `pwd`, `cd [path]`, `ls [-l] [path]`, `stat <path>`, `cat [file...]`, `head [-n N|-N] [file]`, `tail [-n N|-N] [file]`, `grep [-i] <pat> [file]`, `echo [text...]`, `touch <file>`, `mkdir [-p] <path>`, `rmdir [-r|-rf] <path>`, `rm [-r|-rf|-fr] <path>`, `cp <src> <dst>`, `mv <src> <dst>`.
-  - **Apps, Converters & Network (12):** `run <script.lua|app.sapp> [args...]`, `fetch <url>`, `edit <file>`, `sysmon`, `player [file]`, `play [file]` (alias), `imgconv <src> <dst> [--plane 1|2] [--mode ...] [--no-dither] [--no-compress]`, `vidconv <src> <dst.svid> [--width 240] [--height 135] [--fps 20] [--rate 22050] [--audio adpcm|ogg|pcm] [--no-dither]`, `audconv <src> <dst> [--rate 22050] [--tps 60]`, `git <cmd> [args...]`, `desktop`, `pack <file.lua|dir> [out.sapp] [title]`.
+  - **Apps, Converters & Network (12):** `run [--bg | --game] <script.lua|app.sapp> [args...]`, `fetch <url>`, `edit <file>`, `sysmon`, `player [file]`, `play [file]` (alias), `imgconv <src> <dst> [--plane 1|2] [--mode ...] [--no-dither] [--no-compress]`, `vidconv <src> <dst.svid> [--width 240] [--height 135] [--fps 20] [--rate 22050] [--audio adpcm|ogg|pcm] [--no-dither]`, `audconv <src> <dst> [--rate 22050] [--tps 60]`, `git <cmd> [args...]`, `desktop`, `pack <file.lua|dir> [out.sapp] [title]`.
   - *(Note: `diag` appears in `help` text, but has no registered command handler in `cmds_sys.lua`.)*
 
-### 3.4 Asynchronous Networking & Host Git Bridge
+### 3.4 Asynchronous Networking (`Zephyr-NET`) & Host Git Bridge
 
 - **`at32-net`:**
   - **DNS:** Synchronous `net.resolve` with `300 s` TTL cache (`Capability::NetConnect`).
@@ -583,12 +584,12 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 | **Helios Viewer** | `rom://apps/imgview.sapp` | `system.imgview` | Standalone image & `.simg` viewer (zoom/pan, sibling nav, convert, set wallpaper, trash) |
 | **Apollo Browser** | `rom://apps/browser.sapp` | `system.browser` | Multi-tab retro browser (DuckDuckGo, `wiki://` Wikipedia reader, multi-source Photo Search: Web Photos/Openverse/NASA/Commons/Archive, Readability, offline HTML+asset saving) |
 | **Orpheus Player** | `rom://apps/player.sapp` | `system.player` | `.svid`/ffmpeg video, `.wav`/`.mp3`/`.ogg` audio, `.lpsq`/`.mid` music player |
-| **Argus Monitor** | `rom://apps/sysmon.sapp` | `system.sysmon` | Two-tab layout (`Overview` 2×2 live cards + system summary; `Tasks & Memory` with live 3-card `Kernel`/`App RAM`/`VRAM` strip and 4 sub-tabs: `Apps & Tasks` per-app CPU/VDP/SCP/RAM + pinned `TOTAL` row, `SYSRAM`, `VRAM/ROM/NV`, `Alerts`), `Refresh`, `Options v` dropdown, `Focus`/`Restart`/`End Task` actions, and hover tooltips |
-| **Athena Settings** | `rom://apps/settings.sapp` | `system.settings` | Display, font, audio, input, and wallpaper settings |
+| **Argus Monitor** | `rom://apps/sysmon.sapp` | `system.sysmon` | Two-tab layout (`Overview` 2×2 live cards + system summary; `Tasks & Memory` with live 3-card `Kernel`/`App RAM`/`VRAM` strip and 4 sub-tabs: `Apps & Tasks` per-app/task/service `SVC` CPU/VDP/SCP/RAM + pinned `TOTAL` row, `SYSRAM`, `VRAM/ROM`, `Alerts`), standardized top-bar `View` / `Sort` / `Options` menus (including `Crash Capsules`), `Focus`/`Restart`/`End Task` actions, and hover tooltips |
+| **Athena Settings** | `rom://apps/settings.sapp` | `system.settings` | Display, dynamic `.sfont` font & `.theme` selectors, audio, input, wallpaper, and live capability revocation |
 | **Pythagoras Calc** | `rom://apps/calc.sapp` | `system.calc` | Desktop calculator |
-| **Pulsar Pong** | `rom://apps/pong.sapp` | `system.pong` | Arcade cyber-synth Pong game (with embedded `/icon.simg` & `rom://icons/pong.simg`) |
-| **Standard Library** | `rom://lib/std.slib` | `system.lib.std` | Packed copy of `rom://lib/std.lua` (`SCART 2.0` Release `LUAB` by default) |
-| **UI Framework** | `rom://lib/ui.slib` | `system.lib.ui` | Packed copy of `rom://lib/ui.lua` (`SCART 2.0` Release `LUAB` by default) |
+| **Emporium** | `rom://apps/emporium.sapp` | `system.emporium` | Official software storefront over `emporium.slib` (search, categories, trust/Ed25519 signature status, install/update/rollback, automatic `.slib` dependency resolution) |
+| **Standard Library** | `rom://lib/std.slib` | `system.lib.std` | Compiled from `slibs/std/` (`at32-package` 2.0 Release `LUAB`): cooperative `task` fair-share scheduler, zero-idle `service` supervisor, `_G.crash` capsules, `app.launch`, cascading `require` |
+| **UI Framework** | `rom://lib/ui.slib` | `system.lib.ui` | Compiled from `slibs/ui/` (`at32-package` 2.0 Release `LUAB`): window manager, `.theme`/`.sfont` loaders, `ui.intents`, `ui.perms`, Standalone UI Harness |
 | **Core Utilities** | `rom://lib/core.slib` | `system.lib.core` | `core.{collections, text, mathx, events, log, datetime}` (with SCX-accelerated `mathx`) |
 | **Data & Formats** | `rom://lib/data.slib` | `system.lib.data` | `data.{json, url, mime, config, ini}` |
 | **Procedural Noise** | `rom://lib/noise.slib` | `system.lib.noise` | SCX-accelerated `value2d`, `fbm2d`, `ridged2d`, `value3d`, `fbm3d`, `ridged3d`, and `fill_f32` |
@@ -602,8 +603,9 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 | **2D Game Toolkit** | `rom://lib/game2d.slib` | `system.lib.game2d` | `game2d.{vec2, geom, collision, camera, random (aliases random.slib), noise, particles, pathfinding, scene}` |
 | **3D Game Toolkit** | `rom://lib/game3d.slib` | `system.lib.game3d` | `game3d.{vec3, mat4, quat, camera, mesh, lighting, render, collision}` (over `vdp.project_verts` & `draw_tri*`) |
 | **Audio Kit** | `rom://lib/audio_kit.slib` | `system.lib.audio_kit` | `audio_kit.sfx` (throttled SFX & bus volume helpers over Syrinx APU) |
+| **Emporium Library** | `rom://lib/emporium.slib` | `system.lib.emporium` | `emporium.{repository, catalogue, registry, verify, download, install, deps, update, trust}` (atomic installs/rollbacks & Ed25519 trust) |
 
-- **System App Source Layout (`crates/at32-fs/assets/rom/bin/`):** Single-file system apps live directly in `rom/bin/<app>.lua`, and multi-file system apps colocate their submodules alongside their entry script (`rom/bin/apollo.lua` + `rom/bin/apollo/*.lua`; `rom/bin/sh.lua` + `rom/bin/sh/*.lua`), keeping `rom/lib/` reserved for shared libraries (`.lua`/`.slib`).
+- **System App & Library Source Layout:** Built-in `.sapp` sources live under `crates/at32-fs/assets/rom/apps_src/` (including modular `desktop/{launcher,icons,menus}.lua` and `apollo/*.lua`), shell modules live under `rom/bin/sh.lua` + `rom/bin/sh/*.lua`, and shared library sources live under `crates/at32-fs/assets/slibs/`. Optional games such as **Pulsar Pong** (`system.pong`) are distributed via the official **Emporium** repository (`Edwigeon/Olympus-OS`).
 - **Clio Package Workflow (`edit.lua`):** Use **File -> Open Package...** or the **`Pkg`** menu to inspect any `.sapp` or `.slib` metadata, publisher signature/trust state, and section tree; **Open Section** recovers exact `.lua` (`LSRC`) source directly into the editor; **Extract Section / Extract All...** writes verified sections and `package.toml` under explicit conflict rules without executing package code; **Disassemble LUAB** lists Lua 5.4 VM opcodes; **Decompile LUAB (Lossy)** performs best-effort source reconstruction clearly tagged as lossy (never claiming exact source recovery from stripped bytecode); **Set Project Root** + **Build SAPP / Build SLIB** compiles source directories through the `at32-scx-compiler` pipeline under `Debug`, `Release`, or `Hybrid` profiles with `auto`, `strict`, or `off` SCX policy, logging per-file SCX eligibility and fallback reports into the Output drawer.
 
 #### Desktop Shortcuts, `.link` Format & `user://.config/*`
@@ -611,11 +613,11 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 - **Desktop `.link` Format (`user://Desktop/*.link`):** Plain `key=value` lines:
   ```ini
   name=My App
-  target=user://apps/my_app.sapp
+  target=user://Applications/my_app.sapp
   kind=app
   ```
   (`kind`: `link`, `app`, `browser`, `term`, `folder`, `file`).
-- **Configuration Files (`user://.config/`):** `wallpaper.path`, `wallpaper.mode` (`cover|fit|tile|stretch|clip`), `desktop_icons.pos`, `desktop_seeded_v6`, `trash.meta`, `font.mode` (`ui|bios`), `clock.cfg`, `audio.cfg`, `input.cfg`, `topbar_sysmon.cfg`, `files.show_hidden`, `files.view_mode`, `bookmarks.txt`, `browser_history.txt`, `apollo_weather.json`.
+- **Configuration Files (`user://.config/`):** `wallpaper.path`, `wallpaper.mode` (`cover|fit|tile|stretch|clip`), `desktop_icons.pos`, `desktop_seeded_v6`, `trash.meta`, `font.mode` (`mono|serif|ui|retro`, backed by `sys://fonts/*.sfont`), `theme.name` (`olympus|aegean|helios|arcadia|sparta|marble`, backed by `sys://themes/*.theme`), `intents.json`, `perms.json`, `clock.cfg`, `audio.cfg`, `input.cfg`, `topbar_sysmon.cfg`, `files.show_hidden`, `files.view_mode`, `bookmarks.txt`, `browser_history.txt`, `apollo_weather.json`.
 
 ---
 
@@ -628,7 +630,7 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 - **Disabled / Removed:** `io`, `os`, `package`, `debug`, `dofile`, `loadfile` are `nil` (not compiled into the VM). In Olympus OS, `require` is provided by `rom://lib/std.lua` and gated debugging by `dbg.*`.
 - **`print(text)` Caveat:** Global `print` is bound directly to `term.print`, which outputs **only its first string/number argument** (it does not concatenate multiple arguments with tabs like stock Lua `print`). Use `print("a " .. tostring(b))`.
 - **Exact Lifecycle Callbacks Invoked by `LuaVm`:**
-  1. **Top-level chunk:** Executed once when the cartridge/script loads.
+  1. **Top-level chunk:** Executed once when the `.sapp` package or script loads.
   2. **`at32_tick(dt, tick)`:** Invoked at `60 Hz` (`dt` in seconds, `tick` integer counter).
   3. **`at32_render(alpha)`:** Invoked at `60 Hz+` presentation rate (`alpha` interpolation factor `[0.0, 1.0]`) with an isolated `600,000`-cycle budget.
   4. **`sh.tick()`:** Invoked every tick in Olympus OS mode when global `sh.tick` is a function (drives `task.tick()`).
@@ -667,7 +669,8 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 | `vdp.draw_panel` | `(x, y, w, h, border_idx, bg_idx, [plane])` | Masked Planes 2, 3 only; `0..143` |
 | `vdp.draw_text` | `(text, x, y, scale, [pal_idx = 47], [plane], [font])` | `scale >= 1`; `pal_idx` `0..47` (`>=48` falls back to `47`); `font`: `"ui"`/`"sans"`/`"crisp"` else `"bios"`; Planes 2, 3 only |
 | `vdp.draw_glyph` | `(ascii, x, y, scale, pal_idx, [plane])` | `ascii % 128`, `scale >= 1`, `pal_idx` `0..143`; Planes 2, 3 only |
-| `vdp.set_font` / `vdp.get_font` | `set_font(name)` / `get_font() -> "ui"\|"bios"` | `"ui"`/`"sans"`/`"crisp"` → UI, else BIOS |
+| `vdp.set_font` / `vdp.get_font` | `set_font(name)` / `get_font() -> string` | Supports `"mono"` (*Logos Code*, default), `"serif"` (*Olympus Serif*), `"ui"`/`"sans"`, `"retro"`/`"bios"`, or `.sfont` VFS path |
+| `vdp.load_font` | `(vfs_path)` | `true` or `(nil, err)` — loads a `.sfont` (`SFNT` 16B header + 1,024B bitmap) from VFS (e.g. `sys://fonts/mono.sfont`) |
 | `vdp.set_clip` / `vdp.clear_clip` | `set_clip(x, y, w, h, [plane])` / `clear_clip([plane])` | Clamped to `720×432`; masked Planes 2, 3 only |
 
 #### Sprites, Images & Video
@@ -745,7 +748,7 @@ Volume setters accept `0.0..1.0` **or** `0..100` (values `> 1.0` are automatical
 | `audio.play` | `(src, ...)` | `bool` — routes `.lpsq` to `play_music`, otherwise `play_sfx` |
 | `audio.play_sfx` | `(name, [freq = nil], [vol = 1.0], [pan = 0.0], [priority = 0])` | `bool` — built-ins: `"hit"`, `"crit"`, `"player_hurt"`, `"spark"`, `"potion"` |
 | `audio.play_note` | `(channel, patch_name, note_str, [duration = 0.2], [vol = 1.0], [pan = 0.0])` | none — `note_str` e.g. `"C-4"`, `"A#3"` |
-| `audio.play_music` | `(path, [loop = true])` | `bool` — loads `.lpsq` from cartridge virtual files or VFS |
+| `audio.play_music` | `(path, [loop = true])` | `bool` — loads `.lpsq` from `.sapp` package sections or VFS |
 | `audio.stop_music` / `pause_music` / `resume_music` / `is_music_playing` | `()` | `is_music_playing() -> bool` |
 | `audio.push_pcm` | `(bytes, [fmt = "u8"])` | `bool` — binary-safe; `"i16"` → 11 kHz stereo `i16 LE`, else 11 kHz stereo `u8` |
 | `audio.clear_pcm` / `pcm_buffered` / `is_pcm_active` | `()` | `pcm_buffered() -> int` (frames), `is_pcm_active() -> bool` |
@@ -767,6 +770,8 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 | `fs.rmdir` | `(path, [recursive = false])` | `true` or `(nil, err)` |
 | `fs.copy` | `(src, dst)` | `true` or `(nil, err)` (recursive for dirs) |
 | `fs.move` / `fs.rename` | `(src, dst)` | `true` or `(nil, err)` (fast atomic rename on same host mount) |
+| `fs.swap` | `(path_a, path_b)` | `true` or `(nil, err)` (atomic 3-way sibling swap with rollback on same writable mount) |
+| `fs.commit_batch` | `(ops)` | `count: int` or `(nil, err)` (all-or-nothing staged write/replace/delete batch with reverse rollback) |
 | `fs.stat` | `(path)` | `{ size, is_dir, readonly }` or `(nil, err)` |
 | `fs.mounts` | `()` | `string[]` (e.g., `{"ram", "rom", "sys", "user"}`) |
 
@@ -791,6 +796,7 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 | `sys.package_read` | `(vfs_path, section_path)` | Verified decompressed `bytes: string` or `(nil, err)` |
 | `sys.package_extract` | `(vfs_path, dest_dir, [opts])` | `(true, { extracted, skipped, package_toml_written, bytes_written })` or `(nil, err)` (`opts`: `{ conflict = "error"\|"overwrite"\|"skip", section = path, write_package_toml = bool }`; enforces VFS quotas & containment) |
 | `sys.package_verify` | `(vfs_path, [opts])` | `{ kind, id, integrity_ok, integrity_error, signature_status, trust_status, content_hash_ok, game_id_matches, sections_verified, sections_failed }` (`opts`: `{ trust_file, trusted_keys }`) |
+| `sys.verify_ed25519` | `(pubkey_hex, payload, sig_hex)` | `bool [, err]` — host-verified Ed25519 signature check (`pubkey_hex`: 64 hex chars, `sig_hex`: 128 hex chars) |
 | `sys.disassemble_luab` | `(vfs_path \| bytes)` | Readable Lua 5.4 VM opcode listing or `(nil, err)` |
 | `sys.decompile_luab` | `(vfs_path \| bytes)` | Best-effort **lossy** Lua source reconstruction (`-- NOTE: Best-effort LOSSY...`) or `(nil, err)` |
 | `sys.get_clipboard` / `set_clipboard` | `()` / `(text)` | `string` / `bool` |
@@ -824,7 +830,7 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 - **`host_tools` (`at32.host_tools`):**
   - `host_tools.has(tool_name) -> (available: bool, version|nil, source|nil)` *(purely informational)*
   - `host_tools.list() -> { { tool, display_name, available, version?, source? }, ... }`
-  - `host_tools.request(tool_name, [reason]) -> req_id | (nil, err)` *(deduplicated; does not install without consent; cartridges may also declare `FLAG_REQUIRES_FFMPEG`/`FLAG_REQUIRES_FFPROBE`/`FLAG_REQUIRES_GIT` or a `/cart.deps` section)*
+  - `host_tools.request(tool_name, [reason]) -> req_id | (nil, err)` *(deduplicated; does not install without consent; `.sapp` packages may also declare `FLAG_REQUIRES_FFMPEG`/`FLAG_REQUIRES_FFPROBE`/`FLAG_REQUIRES_GIT` or host dependencies in `package.toml`)*
   - `host_tools.poll(req_id) -> status ("awaiting_approval"|"declined"|"installing"|"verifying"|"ready"|"failed"|"cancelled"), detail|nil, version|nil` *(0 native cycles while waiting)*
   - `host_tools.cancel(req_id) -> bool`
   - Root Olympus OS (`client_id == 1` with mounted OS VFS) only: `host_tools.pending_approvals()`, `host_tools.approve(req_id)`, `host_tools.decline(req_id)`.
@@ -836,7 +842,7 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 - **`entity` / `scp`:**
   - Handles are tables `{ id, gen, packed }` (`packed = (id << 16) | gen`); functions accept either the table or the packed integer.
   - `spawn(kind, x, y, [is_ai = false], [persistent = false]) -> handle | (nil, err)`, `despawn(h) -> bool`, `is_valid(h) -> bool`, `get_pos(h) -> (x, y) | nil`, `set_pos(h, x, y) -> bool`, `get_kind(h) -> int | nil`, `count() -> total, ai`, `find_in_radius(x, y, r) -> handle[]`, `find_in_rect(min_x, min_y, max_x, max_y) -> handle[]`.
-- **`memory` (Application Working SysRAM `0x0020_0000..0x01FF_FFFF`):**
+- **`memory` (Application Working SysRAM `0x0008_0000..0x01FF_FFFF`):**
   - `read_u8/16/32(addr) -> int | (nil, err)`, `write_u8/16/32(addr, val) -> true | (false, err)`
   - `read_block(addr, len) -> bytes | (nil, err)`, `write_block(addr, data) -> true | (false, err)`, `copy(src, dst, len) -> true | (false, err)`
   - `allocate(size) -> (handle, addr) | (nil, nil, err)`, `free(handle) -> true | (false, err)`, `get_info(handle) -> (addr, size, is_active) | nil`
@@ -848,14 +854,14 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 - **`dbg` (Gated Coroutine Debugger):**
   - `attach(co, [source_filter = ""]) -> true | (false, err)`, `detach() -> true`, `set_breakpoints(lines_tbl) -> bool`, `set_mode("continue"|"step_into"|"step_over"|"step_out"|"pause") -> bool`, `status() -> { enabled, paused_line, paused_source, call_depth }`, `stack(co) -> { { level, name, what, source, line }, ... }` (up to 16), `locals(co, [level = 0]) -> { { name, value, type }, ... }` (up to 32), `upvalues(co, [level = 0]) -> { { name, value, type }, ... }` (up to 32).
 
-### 4.9 Embedded ROM Libraries (`std.lua` & `ui.lua`)
+### 4.9 Embedded ROM Libraries (`std.slib` & `ui.slib`)
 
 Preloaded automatically in Olympus OS mode:
-- **Helpers (`std.lua`):** `SCOS = { version = "1.0", rom = true, arch = "at32-vm" }`, `string.split(str, [delim = "%s"])`, `string.trim(s)`.
-- **`task`:** `task.spawn(fn, [name]) -> id`, `task.yield()`, `task.sleep(ms)`, `task.kill(id)`, `task.kill_user_tasks() -> killed_count`, `task.count() -> int`, `task.list() -> { { id, name, state }, ... }`, `task.tick()`.
+- **Helpers (`std.slib`):** `SCOS = { version = "1.0", rom = true, arch = "at32-vm" }`, `string.split(str, [delim = "%s"])`, `string.trim(s)`.
+- **`task`:** `task.spawn(fn, [name]) -> id`, `task.yield()`, `task.sleep(ms)`, `task.kill(id)`, `task.kill_user_tasks() -> killed_count`, `task.count() -> int`, `task.list() -> { { id, name, state, priority, cycles_last, cycles_total, deferred }, ... }`, `task.set_priority(id, class)`, `task.budgets()`, `task.tick()`.
 - **`hotkeys`:** `hotkeys.register(item_or_list)` (`{ key = "...", desc = "..." }`), `hotkeys.clear()`, `hotkeys.list()` (returns 7 immutable system hotkeys + app hotkeys).
 - **`app` & `require`:**
-  - `app.launch(path, [opts]) -> bool, [err_or_app_id]` — if `opts.isolated` is truthy, spawns an isolated VM via `proc.spawn`; otherwise runs cooperatively inside `task.spawn` (if the entry chunk returns a table with `.tick`, polls `ret.tick()` each frame until `ret.running == false` and invokes `ret.on_close()`).
+  - `app.launch(path, [opts]) -> bool, [err_or_app_id]` — if `opts.game_mode` is true (or target `.sapp` is a game), unloads desktop, pauses services, wipes screen, and spawns foreground via `proc.spawn`; if `opts.isolated` is truthy, spawns an isolated VM via `proc.spawn`; otherwise runs cooperatively inside `task.spawn` (if the entry chunk returns a table with `.tick`, polls `ret.tick()` each frame until `ret.running == false` and invokes `ret.on_close()`).
   - `app.current_sapp() -> path | nil`, `app.set_active_dir(dir)`, `app.read_asset(section_path) -> data | (nil, err)`.
   - **`require(mod_name)` Exact Search Order:**
     1. Active `.sapp` bundle: `/<mod/path>.lua`, then `/lib/<mod/path>.lua`
@@ -863,7 +869,7 @@ Preloaded automatically in Olympus OS mode:
     3. Global module cache (`loaded_modules[mod_name]`)
     4. Library roots (`.lua` flat/slashed, then `<mod>.slib` entry): `user://lib/`, `sys://lib/`, `rom://lib/`
     5. Multi-module `.slib` submodule lookup when `mod_name` is `<pkg>.<sub>`: checks `<mount>lib/<pkg>.slib` for `/<sub/path>.luab`, `/<sub/path>.lua`, `/<sub/path>/init.luab`, then `/<sub/path>/init.lua` across `user://`, `sys://`, and `rom://` (auto-detecting `\27Lua` bytecode vs. source).
-- **`ui` (`rom://lib/ui.lua`):**
+- **`ui` (`ui.slib`):**
   - Core: `ui.create_window(opts)`, `ui.remove_window(id)`, `ui.focus_window(id)`, `ui.has_window(id)`, `ui.list_windows()` (each entry: `{ id, title, visible, minimized, maximized, fullscreen, active, workspace, sticky, w, h, perf_cyc, perf_mem_kb, win }`), `ui.sample_system_metrics([force])` (`{ cpu_pct, cpu_avg_cyc, vdp_pct, vdp_avg_cyc, scp_pct, scp_avg_cyc, mem_pct, mem_used_kb, mem_limit_kb, heap_peak_kb, proc_count, task_count, win_count }` using delta/EMA smoothing on cycle loads and instantaneous live `sys.memory_info()` + child process memory), `ui.mark_dirty()`, `ui.mark_canvas_dirty()`, `ui.alert(title, msg, [type="info"|"warning"|"danger"])`, `ui.confirm(opts)` (`{ title, requester, tool_name, reason, rows, confirm_label, cancel_label, on_approve, on_decline }`), `ui.dismiss_confirm(choice)`, `ui.show_context_menu(x, y, items)`, `ui.set_cursor(kind)` (`arrow|hand|ibeam|move|resize_nwse|wait`), `ui.set_game_mode(enable, [win])`, `ui.set_font(mode, persist)` / `ui.get_font_mode()`, `ui.switch_workspace(1..4)`, `ui.get_clipboard()` / `ui.set_clipboard(text)`.
   - **`ui.create_window(opts)` Options:** `title`, `x` (`60`), `y` (`60`), `w` (`320`), `h` (`200`), `min_w` (`160`), `min_h` (`100`), `closable` (`true`), `resizable` (`true`), `workspace`, `sticky`, `frameless`, `skip_taskbar`, `close_on_blur`, `game_mode`, `live_canvas` (`false`; opt-in for periodic 15 Hz `on_draw` polling without `on_60hz_frame`).
   - **Window Callbacks:** `on_draw(win, cx, cy, cw, ch)`, `on_60hz_frame(win)`, `on_background_tick(win)`, `on_resize(win, nw, nh)`, `on_click(win, lx, ly)`, `on_mouse_down(win, lx, ly, "left")`, `on_mouse_move(win, lx, ly, captured)`, `on_mouse_up(win, lx, ly, "left")`, `on_hover(win, lx, ly) -> cursor?`, `on_scroll(win, wx, wy, lx, ly)`, `on_right_click(win, lx, ly, px, py)`, `on_key(win, key, is_special)`, `on_close(win)`, `on_exit_fullscreen(win)`.
@@ -1098,3 +1104,64 @@ cargo test -p at32-lua-sys -p at32-scx -p at32-scx-runtime -p at32-scx-compiler 
 cargo test -p at32-script
 cargo test -p at32-core --test package_runtime_conformance --test manual_examples_verification --test boot_sapp_package --test process_model_phase1 --test os_shell_and_hotkeys_verification --test virtual_budget_conformance
 ```
+
+---
+
+## Appendix: Recent Olympus OS Subsystems & APIs
+
+### A.1 Materialized OS Data (`sys://`)
+Core presentation and system definitions are materialized as inspectable files under `sys://`:
+- **Fonts (`sys://fonts/*.sfont`):** Loadable 8×8 bitmap font format (`SFNT` 16-byte header + 1,024-byte bitmap). *Logos Code* (`MONO_FONT_8X8`) is the default shell and BIOS font (`at32-term` printable ASCII `32..=126`). Guest APIs: `vdp.load_font`, `vdp.set_font`, `ui.list_fonts()`.
+- **Themes (`sys://themes/*.theme`):** Six contrast-verified plain-text theme files (`olympus`, `aegean`, `helios`, `arcadia`, `sparta`, `marble`). Guest APIs: `ui.reload_themes()`, `ui.list_themes()`.
+- **Services (`sys://services/services.conf`):** Declarative configuration for cooperative background daemons.
+- **Modular Desktop (`sys://bin/desktop/`):** Split into `desktop.lua` plus `launcher.lua`, `icons.lua`, and `menus.lua` (with duplicate launcher stems deduplicated against built-in apps).
+
+### A.2 Verb & Intent Router (`ui.intents`)
+Decouples app launches from hardcoded `rom://` paths across Hermes, Apollo, Clio, Athena, and Emporium:
+- Keys handlers by verb (`open`, `view`, `edit`, `play`, `extract`) and extension/MIME pattern.
+- Emporium automatically registers and unregisters package intents during install and uninstall.
+
+### A.3 Live Capability Grants & Scoped Paths (`ui.perms`)
+Runtime enforcement complementing `QuotaTracker`:
+- Supports path-scoped grants (e.g. write access limited to a specific `user://` subdirectory) and live revocation in Athena Settings without restarting Olympus OS.
+- Emporium surfaces requested permissions prior to install and only persists explicitly granted capabilities.
+
+### A.4 Cooperative Zero-Idle Service Supervisor (`_G.service`)
+Zero-idle background daemons managed in `std.slib` (`rom/lib/std.slib` / `sys://lib/std.slib`):
+- Services sleep with zero coroutine resumes until woken by timer, topic emit, or explicit wake.
+- API: `service.register(name, fn, opts)`, `service.unregister(name)`, `service.start(name)`, `service.stop(name)`, `service.wake(name, payload)`, `service.emit(topic, payload)`, `service.list()`, `service.tick(now, budget)`, `service.pause_for_game(bool)`, `service.is_paused_for_game()`.
+- Automatic restart on trap with exponential backoff; displayed distinctly as `SVC` rows in Argus System Monitor.
+
+### A.5 Fair-Share Cycle Budgets
+`_G.task.tick()` partitions the remaining virtual cycle pool across three priority classes:
+- **`foreground` (65%):** Runs first for responsive UI; unused share rolls over to `background`.
+- **`background` (25%):** Round-robin cooperative scheduling across background jobs.
+- **`service` (10%):** Reserved slice for `_G.service.tick(now, budget)`.
+- API: `task.set_priority(id, class)`, `task.budgets()`. Per-tick usage (`cycles_last`) is visible on `TSK` rows in Argus.
+
+### A.6 Deterministic Crash Capsules (`_G.crash`)
+Captures compact post-mortem `.crash` files under `user://.local/state/crashes/` whenever a task, service, or isolated process traps:
+- Stores source (`proc` / `task` / `service` / `manual`), ID, optional version/SHA-256/crash count, tick & uptime, error string, Lua traceback (`debug.traceback`), CPU/VDP/SCP cycle snapshot, kernel/app/heap/VRAM memory snapshot, and a 16-entry `recent_events` ring buffer.
+- API: `crash.capture(opts)`, `crash.log_event(tag, msg)`, `crash.list()`, `crash.read(name_or_path)`, `crash.clear()`.
+- Viewable from Argus System Monitor (**Options → Crash Capsules (N)**), opening via `ui.intents.open`.
+
+### A.7 Host-Side Atomic VFS Primitives
+Implemented in `VfsManager` (`at32-fs`) and exposed to Lua (`at32-script`):
+- **`fs.swap(path_a, path_b) -> true | (nil, err)`:** 3-way sibling rename with rollback on host-backed mounts (`user://`, `sys://`), or content swap with rollback on `ram://`. Both paths must share the same writable mount.
+- **`fs.commit_batch(ops) -> count | (nil, err)`:** All-or-nothing batch write/replace/delete with upfront permission checks, sibling `.tmp`/`.bak` staging, and reverse-order rollback on any error. Entry forms: `{ path = "...", data = "..." }`, `{ path = "...", delete = true }`, `{ "...", "..." }`, or `{ "...", false }`.
+
+### A.8 Host-Verified Ed25519 Signatures
+Asymmetric signature verification in the Rust host TCB reusing `at32_package::crypto::VerifyingKey`:
+- **`sys.verify_ed25519(pubkey_hex, payload, sig_hex) -> boolean [, err]`:** Validates 32-byte public key (64 hex chars) and 64-byte signature (128 hex chars) with deterministic native cycle accounting.
+- Integrated into `emporium.trust` (`algorithm = "ed25519"`), enforcing strict `key_alg == sig_alg` matching to prevent downgrade attacks from Ed25519 to `hmac-sha256`.
+- Domain-separated payloads: `AT32-SAPP-SIG-V1:<sha256>` (packages) and `AT32-REPO-SIG-V1:<sha256(catalog.json)>` (catalogues).
+- Emporium uses `fs.commit_batch` for atomic installs, rollbacks, and `registry.json`/`repos.json`/`keyring.json` persistence, fails closed if package bytes cannot be read for SHA-256 verification, and caches detail-view signature verification instead of running crypto every 60 Hz frame.
+
+### A.9 Bare-Shell Game Mode & Standalone UI Harness
+Allows games and standalone UI `.sapp` apps to run directly on the bare shell (`sys://bin/sh.lua`) with maximum SysRAM, Prisma VRAM, and cycle headroom:
+- **`desktop.unload(opts)`:** Tears down windows, icons, menus, wallpaper VRAM handles, and app singletons; invokes `sys.gc()`; writes an optional `ram://game_mode_return.json` bookmark (`return_to`: `"desktop"` | `"clio"` | `"shell"`). Also exposed via **System → Exit to Shell**.
+- **Clean screen handoff:** Both `sh/cmds_apps.lua` (`run`) and host `launch_child_process` clear `term` and all VDP planes (`plane1_world`, `plane2_detail`, `plane3_interface`) before foreground child execution.
+- **Game Mode triggers:** `run --game <script.lua | app.sapp>`, launching a `type = "game"` `.sapp` via `app.launch` or Emporium, and Clio **Run (Game Mode)**. Pauses cooperative background daemons via `service.pause_for_game(true)`.
+- **Exit & return:** When the foreground process exits or crashes, `sh.tick()` unpauses services, records crash capsules on faults, and consumes `ram://game_mode_return.json` to reload Desktop (and reopen Clio on the edited file when `return_to == "clio"`).
+- **Standalone UI Harness (`ui.slib`):** `ui.enter_standalone_mode(win)` / `ui.exit_standalone_mode()` activate automatically when a UI `.sapp` creates a window with no active desktop, clearing shell text, maximizing the primary window to `720×432`, wiring `_G.at32_tick`/`_G.at32_render`, and calling `sys.exit(0)` when the last window closes.
+
