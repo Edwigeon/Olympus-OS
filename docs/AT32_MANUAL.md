@@ -1,0 +1,1100 @@
+# Atlas Systems AT-32 — Complete Hardware, OS & Development Manual
+
+> **Canonical Source of Truth** for the **Atlas Systems AT-32 Virtual Workstation**, **Aegis BIOS (`Aegis 1.1.0`)**, **Logos K36 CPU (`36 MHz`)**, **Prisma VDP** (`12 MiB` dedicated VRAM, 2D Compositor & Hardware 3D Rasterizer), **Euclid Spatial Coprocessor (`15 MHz`)**, **Syrinx APU**, **Zephyr-NET**, **Olympus OS**, **`.sapp` / `.slib` / `.scx` / `.simg` / `.svid`** container formats, and the **Lua 5.4.6 Application & Game SDK**.
+>
+> Every specification, constant, memory address, API signature, default value, and code example in this manual is verified directly against the Rust & ROM implementation (`crates/at32-*`).
+
+---
+
+## Table of Contents
+
+1. [System Overview & Architecture](#1-system-overview--architecture)
+   - [1.1 Unified Olympus OS Runtime Architecture](#11-unified-olympus-os-runtime-architecture)
+   - [1.2 Host Binary CLI & Runtime Configuration (`at32`)](#12-host-binary-cli--runtime-configuration-at32)
+   - [1.3 Host Controls, Hotkeys & Recovery Keys](#13-host-controls-hotkeys--recovery-keys)
+   - [1.4 Host System Requirements](#14-host-system-requirements)
+   - [1.5 Aegis Firmware, 4-Stage POST, BIOS Setup & Kernel Panic (RSOD)](#15-aegis-firmware-4-stage-post-bios-setup--kernel-panic-rsod)
+2. [Hardware Specification](#2-hardware-specification)
+   - [2.1 Master Clock, Dual-Rate Scheduler & Unified Cycle Metering](#21-master-clock-dual-rate-scheduler--unified-cycle-metering)
+   - [2.2 Physical Memory Map, Bus Rules & MMIO Registers](#22-physical-memory-map-bus-rules--mmio-registers)
+   - [2.3 Euclid Spatial Streaming Coprocessor (SCP) & Generational Entity Table](#23-euclid-spatial-streaming-coprocessor-scp--generational-entity-table)
+   - [2.4 Prisma VDP (2D Compositor, Palette/LUT, Fonts, Tiles & 3D Rasterizer)](#24-prisma-vdp-2d-compositor-palettelut-fonts-tiles--3d-rasterizer)
+   - [2.5 Syrinx Audio Processing Unit (APU)](#25-syrinx-audio-processing-unit-apu)
+   - [2.6 Input & Peripheral Controller](#26-input--peripheral-controller)
+   - [2.7 Binary Container & Media Formats (`at32-package` 2.0, `.sapp`, `.slib`, `.simg`, `.svid`)](#27-binary-container--media-formats-at32-package-20-sapp-slib-simg-svid)
+3. [Olympus Operating System](#3-olympus-operating-system)
+   - [3.1 Kernel Services, Capabilities & Quotas (`at32-services`)](#31-kernel-services-capabilities--quotas-at32-services)
+   - [3.2 Virtual Filesystem (`at32-fs`), Provisioning & Recovery Architecture](#32-virtual-filesystem-at32-fs-provisioning--recovery-architecture)
+   - [3.3 Virtual Terminal (`at32-term`) & Shell (`rom://bin/sh.lua`)](#33-virtual-terminal-at32-term--shell-rombinshlua)
+   - [3.4 Asynchronous Networking (`Zephyr-NET`) & Host Git Bridge](#34-asynchronous-networking-zephyr-net--host-git-bridge)
+   - [3.5 Process Lifecycle & IPC (`at32-app`)](#35-process-lifecycle--ipc-at32-app)
+   - [3.6 Olympus Desktop, Configuration & Application Suite](#36-olympus-desktop-configuration--application-suite)
+4. [Lua 5.4.6 API Reference](#4-lua-546-api-reference)
+   - [4.1 Sandbox, Lifecycle Callbacks & Global Namespaces](#41-sandbox-lifecycle-callbacks--global-namespaces)
+   - [4.2 `vdp` (`gfx`) — Graphics, Palette, 2D, Video & 3D Rasterizer](#42-vdp-gfx--graphics-palette-2d-video--3d-rasterizer)
+   - [4.3 `input` — Gamepad, Pointer & Modifiers](#43-input--gamepad-pointer--modifiers)
+   - [4.4 `audio` — Synth, Sequencer & PCM](#44-audio--synth-sequencer--pcm)
+   - [4.5 `fs` — Virtual Filesystem](#45-fs--virtual-filesystem)
+   - [4.6 `sys` — System, Memory, Packaging & Clipboard](#46-sys--system-memory-packaging--clipboard)
+   - [4.7 `term`, `proc`, `ipc`, `net`, `git`](#47-term-proc-ipc-net-git)
+   - [4.8 `world` (`map`), `entity` (`scp`), `memory`, `media`, `dbg`](#48-world-map-entity-scp-memory-media-dbg)
+   - [4.9 Embedded ROM Libraries (`std.slib` & `ui.slib`)](#49-embedded-rom-libraries-stdslib--uislib)
+5. [Development Guide & Verified Implementation Examples](#5-development-guide--verified-implementation-examples)
+   - [5.1 Example: 2D Game App Loop with Interpolated Motion & Audio (`.sapp`)](#51-example-2d-game-app-loop-with-interpolated-motion--audio-sapp)
+   - [5.2 Example: True 3D Textured Scene with Hardware Z-Buffer & Depth Fog (Olympus OS)](#52-example-true-3d-textured-scene-with-hardware-z-buffer--depth-fog-olympus-os)
+   - [5.3 Example: Olympus Desktop App (`.sapp`) with `ui.create_window`](#53-example-olympus-desktop-app-sapp-with-uicreate_window)
+   - [5.4 Example: Async HTTP Request with Cooperative `task` Coroutine](#54-example-async-http-request-with-cooperative-task-coroutine)
+   - [5.5 Example: VFS Persistent Save / Load (`fs.*` & `user://`)](#55-example-vfs-persistent-save--load-fs--user)
+   - [5.6 Example: Isolated Background Process & IPC Messaging (`proc.*` / `ipc.*`)](#56-example-isolated-background-process--ipc-messaging-proc--ipc)
+   - [5.7 Building, Packaging & Testing (Windows MSVC & `scpkg` Toolchain)](#57-building-packaging--testing-windows-msvc--scpkg-toolchain)
+
+---
+
+## 1. System Overview & Architecture
+
+The **Atlas Systems AT-32** is a fixed-specification 32-bit virtual workstation implemented across 16 Rust workspace crates (`at32-core`, `at32-vdp`, `at32-apu`, `at32-input`, `at32-fs`, `at32-services`, `at32-app`, `at32-term`, `at32-net`, `at32-package`, `at32-host-tools`, `at32-lua-sys`, `at32-scx`, `at32-scx-compiler`, `at32-scx-runtime`, `at32-script`) executing guest software inside a metered, sandboxed **Lua 5.4.6** virtual machine (paired with ahead-of-time `.scx` Wasm acceleration for eligible numeric routines). The compiled `at32` host executable embeds **Aegis BIOS** (`Aegis 1.1.0`), the Lua 5.4.6 runtime, all hardware emulators, and all `rom://` firmware/OS provisioning assets, while optional host bridges (`git.*`, FFmpeg-backed `media.*` codecs) are coordinated through `at32-host-tools` (`HostToolsManager`).
+
+```
++-----------------------------------------------------------------------------------+
+|                        ATLAS SYSTEMS AT-32 WORKSTATION                            |
++-----------------------------------------------------------------------------------+
+|  Logos K36 CPU (36 MHz) / Lua 5.4.6 VM  <--->  Euclid Spatial Coprocessor (15 MHz)|
+|  60 Hz Simulation / 60+ Hz Presentation        64 Chunks | 512 Entities (128 AI)  |
++-----------------------------------------------------------------------------------+
+|  32 MiB SysRAM Bus  |  12 MiB Dedicated Prisma VRAM |  Syrinx APU (22,050 Hz)     |
+|  (2M Krn / 30M App) |  Plane 1-3 + 16-bit Z-Buffers |  8 PSG Voices + Stereo PCM  |
++-----------------------------------------------------------------------------------+
+|  Host Scanout: 720x432 RGBA32 (CPU/GL3.3) | Zephyr-NET | VFS (rom/sys/user/ram)  |
++-----------------------------------------------------------------------------------+
+```
+
+### 1.1 Unified Olympus OS Runtime Architecture
+
+AT-32 boots through **Aegis BIOS** directly into **Olympus OS** (`ConsoleState::OperatingSystem` via `start_operating_system()`), starting in the lightweight **shell-first environment** (`sys://bin/sh.lua`) or optional desktop (`sys://bin/desktop.lua`). All software — terminal tools, desktop applications, and full games (`is_game = true`) — executes as `.sapp` packages (or `.lua` scripts) inside the unified Olympus OS process model:
+
+| Feature / Subsystem | Shell / System OS VM | Game / Application Child Process (`.sapp` / `.lua`) |
+| :--- | :--- | :--- |
+| **Boot Loader / Spawner** | `start_operating_system()` | `launch_child_process()` / shell `run [--bg] <target>` |
+| **Lua Heap Ceiling** | `30 MiB` (`OS_HEAP_LIMIT`) | Per-manifest / per-launch `memory_limit` (default `2 MiB`, up to `8 MiB`) |
+| **Entry Execution** | `std.slib`, `ui.slib`, then `sh.lua` or `desktop.lua` | Package `manifest.entry` (preferring `.luab` + `.scx` dispatch) |
+| **Main Callbacks** | `sh.tick()` + `at32_tick` / `at32_render` | `at32_tick(dt, tick)` (`60 Hz`), `at32_render(alpha)` (`60 Hz+`) |
+| **`vdp`, `input`, `audio`, `memory`, `entity`, `sys`** | Bound | Bound (subject to `AppLaunchRequest` capabilities) |
+| **`world` / `map` (Per-App Euclid SCP Chunks)** | Optional | Bound to per-app `ChunkStreamingCoprocessor` (auto-loads `manifest.tiles` / `.tile`) |
+| **`fs`, `net`, `term`, `proc`, `ipc`, `git`, `media`, `dbg`** | **Bound** (`rom://`, `ram://`, `user://`, `sys://`) | Bound according to granted process capabilities (`user://` persistent storage) |
+| **Sprite Sheet & Tile Bank Auto-Load** | On demand | Auto-loads `manifest.sprites`/default `.sprt` & `manifest.tiles`/default `.tile` |
+| **Foreground Shell Mode** | Shell prompt & input active | `run <target>` yields Plane 1–3 presentation & keyboard/gamepad to child until exit/`Ctrl+C` |
+| **Fault Behavior** | Logged to boot log; RSOD only on kernel panic | Isolated child VM transitions to `Crashed` (or restarts if `restart_on_crash = true`) and restores shell |
+
+### 1.2 Host Binary CLI & Runtime Configuration (`at32`)
+
+```powershell
+at32 [app.sapp | script.lua] [OPTIONS]
+```
+
+By default, Aegis BIOS boots into Olympus Shell (`sys://bin/sh.lua`) or the configured BIOS `BootPriority` (`ShellFirst` default, or `DesktopFirst`). If a positional `<path>` (`.sapp` or `.lua`) is provided, Olympus OS mounts it into `ram://boot_app.<ext>` and launches it directly as the initial foreground process.
+
+| CLI Flag | Default | Description |
+| :--- | :--- | :--- |
+| `<path>` | Shell-first | Positional `.sapp` package or `.lua` script to launch on boot (any argument not starting with `--`). |
+| `--cpu` | **Active** | Use CPU `VdpCompositor` + OpenGL ES 2.0 `SoftwareBlitter` (`GL_NEAREST`). |
+| `--gpu` | Off | Use OpenGL 3.3 Core `GpuVdpCompositor`, `ScpChunkGpuMirror`, and `GpuTileRenderer` (automatically falls back to CPU on GL failure). |
+| `--no-vsync` | VSync On | Sets `SwapInterval::DontWait`; paces frames via `target_fps` (`60`). |
+| `--bench [secs]` / `--benchmark [secs]` | Off | Runs for `secs` (default `60`), prints JSON `VmHealthSnapshot` to stdout, and exits. |
+| `--monitor` / `--system-monitor` | Off | Enables the Host System Monitor overlay at startup. |
+| `--no-monitor` | Active | Keeps the Host System Monitor overlay hidden at startup. |
+| `--headless` | Off | Runs `Bios::execute_post` with `headless_audio = true`, prints report, and exits without opening a window. |
+| `--volume <0.0..1.0>` | `1.0` | Sets clamped host master audio volume. |
+| `--mute` | Unmuted | Disables host audio output (`audio_config.enabled = false`). |
+| `--port <u16>` | Auto | Loopback Zephyr-NET POST check on `127.0.0.1:<port>` (also sets `SANCTUM_NET_PORT`). |
+| `--online [host[:port]]` | Off | Online Zephyr-NET TCP POST check (defaults to `SANCTUM_SERVER_ENDPOINT` or `sanctum.schahn.duckdns.org:3000`; default port `3000`). |
+| `--require-online` | Off | Makes `--online` mandatory; halts POST with `ERR_NO_LINK` if unreachable. |
+
+- **Window & Viewport:** Default window is `1440 × 864` (`2×` of `720 × 432`), minimum `720 × 432`. On first focus, `HostRunner` switches to borderless fullscreen on the active monitor. Aspect ratio `5:3` (`720 × 432`) is preserved via centered letterbox/pillarbox scaling. Unfocused windows throttle to `~30 Hz`; occluded windows skip rendering while continuing `~30 Hz` simulation stepping.
+- **Screenshots:** Saved as pixel-accurate `720 × 432` 8-bit RGBA PNG (`at32_<unix_secs>_<millis>.png`) to `$AT32_SCREENSHOTS_DIR` if set, otherwise `<cwd>/user/screenshots/`.
+- **Auto Server Supervisor:** If neither `--online` nor `--port` is specified and `server/server.js` or `../../server/server.js` exists, `at32` spawns `ServerSupervisor` and points loopback POST checks at it.
+
+### 1.3 Host Controls, Hotkeys & Recovery Keys
+
+| Shortcut / Input | Scope | Action |
+| :--- | :--- | :--- |
+| `[F1]` | Global | Toggle Host Shortcuts Guide overlay (`300` frames / `5 s` at 60 FPS; works in both CPU and `--gpu` modes). |
+| `[F3]` | Global | Toggle Host System Monitor telemetry overlay (tick/frame times, cycles, heap, audio, backend, Euclid SCP stats). |
+| `[F9]` | Global | Capture pixel-accurate `720 × 432` PNG screenshot to `user://screenshots/` (plays `"spark"` chime at `1200 Hz`). |
+| `[F11]` / `[Alt+Enter]` | Global | Toggle Borderless Fullscreen. When OS terminal is hidden, `[F11]` also forwards `'f11'` to `ui.handle_key`. |
+| `[Ctrl+Alt+R]` | Global | Trigger VM Soft Reboot (returns to Aegis POST Stage 0). |
+| `L1 + R1 + Select + Start` | Gamepad | Trigger VM Soft Reboot chord. |
+| `[Tab]` / `[I]` / `[C]` / `Select` | During POST / Splash / Delay | Enter **Aegis BIOS Setup** (`ConsoleState::BiosSetup`). |
+| `[Tab]` / `[I]` / `[C]` / `Select` | On POST Halt / RSOD Panic | Enter **Aegis BIOS Setup**. |
+| `[Enter]` / `[Esc]` / `Start` | On POST Halt / RSOD Panic | Trigger VM Soft Reboot. |
+| `[Ctrl+C]` | OS Terminal Visible | Clears line editor, prints `^C`, calls `engine.interrupt()` and `sh.interrupt()` (kills user tasks and pending HTTP/git jobs). |
+
+### 1.4 Host System Requirements
+
+| Component | Minimum (Olympus OS Shell & Games) | Recommended (Full Olympus Workstation: 3D, Apollo, Media) |
+| :--- | :--- | :--- |
+| **OS** | Windows 10/11 (64-bit), Linux (X11/Wayland + ALSA + libudev), or macOS 12+ | Windows 11, modern Linux (Mesa 22+ / NVIDIA / AMD), or macOS 13+ |
+| **CPU** | Dual-core 64-bit x86_64 or ARM64, `>= 2.0 GHz` (single-thread 60 Hz / `16.67 ms` step) | Quad-core+ x86_64 or ARM64, `>= 3.0 GHz` boost (software 3D + `ffmpeg` transcoding) |
+| **Host RAM** | **256 MiB free** (512 MiB system) — core RSS `~80–160 MiB` (`32 MiB` SysRAM + `12 MiB` VRAM + `~30 MiB` OS Lua heap) | **512 MiB+ free** (1 GiB+ system) — accommodates `user://` workspace apps & `ffmpeg` (`30–120 MiB`) |
+| **GPU / OpenGL** | **OpenGL 3.0** / ES 3.0 for CPU mode (`~1.2 MiB` VRAM); **OpenGL 3.3 Core** for `--gpu` (`~4.5 MiB` VRAM, 0× MSAA) | OpenGL 3.3+ / 4.x hardware GPU (`~32 MiB` VRAM headroom) |
+| **Audio** | Optional (falls back to headless sink); `cpal` DAC supporting `F32`, `I16`, `I32`, or `U16` | Stereo WASAPI / ALSA / CoreAudio DAC (44.1 / 48 kHz) |
+| **Disk Space** | **50 MB free** (`at32` executable + provisioned `sys://` and `user://` directories) | **500 MB+ free** (managed tools directory when installed, `user://` workspace, Git repos, media cache) |
+| **Optional Host Tools** | None required (native `.simg`/`.svid`/`.lpsq` need no external tools) | `ffmpeg` + `ffprobe` (`media.*`), `git` (`git.*`) — resolved via `at32-host-tools` (`AT32_FFMPEG_BIN` / `AT32_GIT_BIN`, managed dir, `<exe_dir>/tools/`, or `PATH`) |
+
+### 1.5 Aegis Firmware, 4-Stage POST, BIOS Setup & Kernel Panic (RSOD)
+
+- **Boot Entry & 4-Stage Progressive POST:** `HostRuntime` enters `PostChecking` at Stage `0` (advancing substeps every `4` ticks unless `quick_boot = true`):
+  - **Stage 0 — 32 MiB SysRAM (16 substeps):** Verifies `BiosConfig::lua_heap_ceiling <= 8 MiB` (`LUA_HEAP_MAX_CEILING`, default `4 MiB`) and `lua_heap_ceiling + 24 MiB <= 32 MiB`, then pattern-tests 16 × `2 MiB` banks (`0xAA`, `0x55`, address hash, zero-clear). *(Olympus OS allocates its `30 MiB` workstation Lua heap post-boot inside `start_operating_system()`.)*
+  - **Stage 1 — Prisma VDP Dedicated VRAM (8 substeps):** Probes Planes 1/2/3 (`12 MiB` dedicated VRAM), verifies resident tile bank, builds `PaletteRemapLut`, verifies `720 × 432 × 4` presentation buffer.
+  - **Stage 2 — Syrinx APU (3+ substeps):** Skipped (`STANDBY`) in `--headless`; otherwise waits up to `180` ticks for boot chime decay and runs `apu.self_test()`.
+  - **Stage 3 — Zephyr-NET Interface (2 substeps):** Checks `None` / `Loopback(port)` (`150 ms` TCP timeout) / `Online` (`1500 ms` timeout; halts with `ERR_NO_LINK` if `--require-online`).
+  - **PostDelay:** Waits `post_delay_seconds × 60` ticks (default `5 s` = `300` ticks; `0` if `quick_boot`), then boots according to `BootPriority`: `ShellFirst` (default; `sys://bin/sh.lua`), or `DesktopFirst` (`sys://bin/desktop.lua`), automatically provisioning `sys://` from `rom://factory/` on first boot and halting into Recovery/BIOS options if `sys://` fails integrity verification.
+- **Aegis BIOS Setup (`user/.bios_setup.json`):** 4 tabs (`DpadLeft`/`DpadRight`, confirm with `ActionA`/`Start`): `SystemSpecs`, `BootOptions` (`boot_priority`, `post_delay_seconds` `0/1/2/3/5`, `quick_boot`), `AudioSettings` (`master_volume_pct` `100/75/50/25/0`), and `ExitAndBoot` (Boot Shell `sys://`, Boot Desktop `sys://`, Boot Recovery Environment `rom://recovery/`, Repair OS, Restore Factory Image with confirmation, Firmware Diagnostics, Reboot).
+- **Kernel Panic (RSOD) Fault Codes (`firmware/panic.rs`):**
+  - `ERR_LUA_TRAP` (`LuaException`)
+  - `ERR_CYCLE_WATCHDOG` (`InstructionBudgetExhausted`)
+  - `ERR_HEAP_EXHAUSTED` (`MemoryCeilingExhausted`)
+  - `ERR_SUBSYSTEM_FAULT` (`NativeSubsystemFailure`)
+  - `ERR_KERNEL_PANIC` (`HostPanic`)
+
+---
+
+## 2. Hardware Specification
+
+### 2.1 Master Clock, Unified Virtual Time & Execution Budget Architecture
+
+AT-32 defines a host-independent **virtual execution economy** across three primary virtual execution domains:
+
+| Component | Virtual Clock | Ratio to CPU | 60 Hz Accrual | 15 Hz Accrual | Default Carryover Cap | Boot Init Budget |
+| :--- | ---: | :---: | ---: | ---: | ---: | ---: |
+| **Logos K36 CPU** | `36,000,000 Hz` (`36 MHz`) | `1` | `600,000` | `2,400,000` | `4,800,000` (`2×` 15 Hz) | `2,400,000` |
+| **Prisma VDP** | `24,000,000 Hz` (`24 MHz`) | `2/3` | `400,000` | `1,600,000` | `1,600,000` (`1×` 15 Hz) | `1,600,000` |
+| **Euclid Spatial Coprocessor (SCP)** | `15,000,000 Hz` (`15 MHz`) | `5/12` | `250,000` | `1,000,000` | `1,000,000` (`1×` 15 Hz) | `1,000,000` |
+| **Render CPU (`60 Hz` cadence)** | `36,000,000 Hz` (`36 MHz`) | `1` | `600,000` | — | `600,000` (`1×` 60 Hz) | `600,000` |
+| **Render VDP (`60 Hz` cadence)** | `24,000,000 Hz` (`24 MHz`) | `2/3` | `400,000` | — | `400,000` (`1×` 60 Hz) | `400,000` |
+| **Render SCP (`60 Hz` cadence)** | `15,000,000 Hz` (`15 MHz`) | `5/12` | `250,000` | — | `250,000` (`1×` 60 Hz) | `250,000` |
+
+#### Core Constants & Scheduler Parameters
+
+| Constant | Module | Exact Value | Notes |
+| :--- | :--- | :--- | :--- |
+| `VIRTUAL_TIME_TICKS_PER_SEC` | `hw::clock`, `metering` | `9,000,000,000` | Unified ninth-nanosecond virtual timebase (`9` ticks/ns; `250` ticks/CPU cycle) |
+| `MASTER_CLOCK_HZ` | `hw::clock`, `metering` | `36,000,000 Hz` | Authoritative Logos K36 CPU virtual clock |
+| `VDP_CLOCK_HZ` / `SCP_CLOCK_HZ` | `hw::clock`, `metering` | `24,000,000` / `15,000,000 Hz` | Prisma VDP (`2/3`) and Euclid SCP (`5/12`) clocks |
+| `DEFAULT_GUEST_TICK_HZ` / `SIMULATION_HZ` | `hw::clock` | `60 Hz` | Default guest simulation callback cadence (`at32_tick`) |
+| `VIRTUAL_RENDER_HZ` | `at32-script::metering` | `60 Hz` | Fixed virtual render cadence (`VIRTUAL_RENDER_STEP_TICKS = 150,000,000`) |
+| `SIM_STEP` / `WATCHDOG_HARD_CLAMP` | `hw::clock` | `16,667 µs` | Host tick deadline (`1/60 s`) |
+| `WATCHDOG_SOFT_WARN` | `hw::clock` | `14 ms` | Host tick latency soft warning threshold |
+| `HOOK_INSTRUCTION_STEP` | `at32-script::metering` | `100` instructions | Default Rust `LUA_MASKCOUNT` hook cadence (benchmarked vs `500` and `50`) |
+| Max catch-up ticks / frame | `hw::clock` | `5` ticks | Spiral-of-death accumulator clamp (`sim_step * 5`) |
+
+#### Unified Virtual Time & Fractional Remainder Preservation
+- All processor budgets derive from one authoritative virtual time delta expressed in ninth-nanoseconds (`VIRTUAL_TIME_TICKS_PER_SEC = 9,000,000,000`). Every AT-32 clock and cadence (`1 ns`, `15/30/60/120/144 Hz`, `15/24/36 MHz`) divides this base cleanly.
+- Each [`DomainBudget`](../crates/at32-script/src/metering.rs) (and [`VirtualClock`](../crates/at32-core/src/hw/clock.rs)) accrues via exact 128-bit integer arithmetic (`num = elapsed_ticks * clock_hz + fractional_rem`; `whole = num / 9_000_000_000`; `fractional_rem = num % 9_000_000_000`).
+- Preserving `fractional_rem` guarantees zero rounding drift: identical elapsed virtual time produces identical theoretical CPU, VDP, SCP, and Render accrual regardless of how the host scheduler subdivides intervals (`1 Hz`, `15 Hz`, `30 Hz`, `60 Hz`, `120 Hz`, `144 Hz`, or `1000 Hz`).
+
+#### Lua VM Bytecode Execution & Rust Instruction Metering
+- **Important architectural distinction:** Guest Lua source code is compiled internally into **Lua 5.4 VM bytecode** and interpreted by the embedded Lua C runtime. AT-32's Rust count hook (`at32_cycle_hook`, installed via `lua_sethook(..., LUA_MASKCOUNT, step)`) meters interpreted Lua VM instructions in **virtual accounting units** (1 unit per interpreted VM instruction, checked in batches) — it provides deterministic virtual resource accounting, **not** cycle-accurate physical emulation of a 36 MHz silicon CPU.
+- **Hook granularity & adaptive partial-batch clamping:** Default `HOOK_INSTRUCTION_STEP` is `100` instructions (chosen via comparative benchmarking of `500` vs `100` vs `50` instructions as the optimal trade-off between 5× tighter exhaustion detection and low ARM/SBC hook overhead). When remaining CPU budget falls below `hook_step`, the hook automatically narrows the thread's `LUA_MASKCOUNT` step to `remaining.min(hook_step)` so Lua cannot execute an extra full batch past exhaustion. On exhaustion, the hook arms at `count = 1` so `pcall` cannot bypass exhaustion until new budget accrues. Coroutines inherit per-thread hook counts accurately via `lua_gethookcount`, and attached debuggers (`LUA_MASKLINE`) are preserved.
+- All CPU-side charges (Lua VM instructions and native CPU API costs) flow through one centralized accounting interface (`VmState::charge_cpu` / `charge_native_cycles`).
+
+#### Independent 60 Hz Render Budget Domain
+- Rendering (`at32_render(alpha)`) runs against three dedicated render budgets (`render_cpu`, `render_vdp`, `render_scp`) that accrue from clamped virtual time at a fixed **60 Hz virtual render cadence** — never from raw host presentation call counts.
+- `HostRunner` invokes `LuaVm::render_on_cadence(alpha)`:
+  - **High-refresh hosts (`120 Hz`, `144 Hz`):** May present repeated/re-composited frames smoothly between 60 Hz virtual slots (`render_on_cadence` returns `Ok(false)`), recorded in host telemetry as `repeated_presentation_frames`, without minting additional guest render resources.
+  - **Low-refresh hosts (`30 Hz`):** Render carryover caps are `2×` one 60 Hz slice (`1,200,000` CPU / `800,000` VDP / `500,000` SCP), so `30 Hz` hosts accrue the exact same per-second render allowance as `60/120/144 Hz` hosts while still bounding stalls/skipped frames.
+  - **Strict Simulation Isolation:** Entering `render()` switches `VmState::in_render = true` (zero loss of simulation telemetry) and isolates CPU, VDP, **and** SCP render consumption from simulation budgets.
+
+#### Carryover, Lifecycle States & Process Isolation
+- **Bounded Carryover:** Simulation caps (`4.8M` CPU / `1.6M` VDP / `1.0M` SCP) accommodate both 60 Hz and 15 Hz scheduler slices and boot initialization with zero accidental clamping loss, while preventing unlimited idle accumulation.
+- **VM Lifecycle States (`VmLifecycleState`):**
+  - `Active`: Accrues simulation and render budgets normally.
+  - `Paused` / `Suspended` / `Inactive`: Retains existing bounded budget and accrues `0` cycles; resuming grants no bonus burst.
+  - `Terminated`: Zeroes all budgets, disables accrual, and releases VM/accounting state on process teardown.
+- **Process-Level Isolation (`host/process.rs`):** Every spawned child VM receives explicit proportional caps (`cpu_cap = 2 * cycle_quota`, `vdp_cap = 2/3 * cpu_cap`, `scp_cap = 5/12 * cpu_cap`) and fair round-robin budget division without floor inflation (`sum(child_accruals) <= total_budget`). Terminated processes release their VM state; restarted processes initialize under standard boot rules.
+
+#### Budget Exhaustion Semantics
+- **CPU (`Logos K36`):** Exhaustion in `at32_cycle_hook` or `charge_native_cycles` raises a Lua runtime error (`AT-32 Virtual Cycle Budget Exhausted` / `AT-32 Virtual Render Cycle Budget Exhausted`).
+- **Prisma VDP (`24 MHz`) & Euclid SCP (`15 MHz`):** Operations perform **preflight cost checks** before mutating VRAM planes, textures, VFS exports, entities, or map chunks. Insufficient budget raises a Lua runtime error (`Prisma VDP 24 MHz ... Cycle Budget Exhausted` / `SCP 15 MHz ... Cycle Budget Exhausted`) while leaving graphics/world state unmodified.
+- **Fault Handling:** In Olympus OS, shell/desktop errors are logged (fatal kernel panics enter RSOD `ERR_CYCLE_WATCHDOG`), and isolated child VMs transition to `Crashed` (or restart if `restart_on_crash` is enabled).
+
+#### Standardized Native Operation Accounting Policy
+
+Native costs are deterministic functions of work performed (bytes, pixels, vertices, entities, entries) — never host wall-clock duration. CPU-side command setup and co-processor work are billed separately without double-counting. Waiting on asynchronous host I/O or network requests (`net.poll` while `"pending"`, `net.udp_recv` when empty, `ipc.recv` when empty) charges **0 native cycles** (treated as asynchronous suspension); CPU cycles are charged only for request preparation, serialization, and response handling.
+
+| Domain | Native API Function(s) | Deterministic Accounting Formula |
+| :--- | :--- | :--- |
+| **CPU (`36 MHz`)** | Lua VM bytecode execution | `1` unit per VM instruction (`HOOK_INSTRUCTION_STEP = 100`, adaptive partial-batch clamping) |
+| **CPU** | `memory.read_u8/16/32`, `write_u8/16/32`, `get_info` | `2` |
+| **CPU** | `memory.allocate` / `memory.free` | `12` / `8` |
+| **CPU** | `memory.read_block`, `write_block`, `copy` | `4 + len / 4` |
+| **CPU** | `fs.read` / `fs.write` / `fs.append` | `16 + bytes / 16` |
+| **CPU** | `fs.list` / `fs.copy` (recursive) | `12 + entries * 4` / `24 + entries * 8 + total_bytes / 16` |
+| **CPU** | `fs.delete`, `mkdir`, `rmdir`, `move`, `stat`, `mounts` / `fs.exists` | `12` (`stat`/`mounts`: `8`, `move`: `16`) / `4` |
+| **CPU** | `net.resolve`, `http_get`, `http_post`, `udp_send`, `transcode` | Request prep: `16..64 + payload_bytes / 16`; `net.poll`: **`0` while pending**, `16 + body / 16` on completion; `udp_recv`: **`0` if empty**, `8 + len / 16` on packet |
+| **CPU** | `audio.play_sfx`, `play_note` / `play_music` / `push_pcm` | `8` / `24 + bytes / 32` / `8 + samples / 16` |
+| **CPU** | `term.write`, `term.print` / `term.clear` | `4 + len / 8` / `16` |
+| **CPU** | `proc.list` / `proc.spawn` / `ipc.send` / `ipc.recv` | `8 + count * 4` / `32` / `8 + len / 16` / **`0` if empty**, `8 + len / 16` on message |
+| **CPU** | `sys.gc` / `unpack_slib`, `package_read` / `pack_sapp`, `package_extract` / `sapp_info`, `package_info`, `package_verify` / `disassemble_luab`, `decompile_luab` | `64` / `32 + bytes / 16` / `64 + bytes / 8` / `24 + bytes / 32` / `32 + bytes / 32` |
+| **VDP (`24 MHz`)** | `vdp.to_shadow`, `to_highlight`, `to_base`, `tone`, `set/get_plane1_pixel` | `2` (`vdp.get_palette_rgb`: `4`, `vdp.free_texture`: `4`) |
+| **VDP** | `vdp.fill_rect`, `fill_rect_dither`, `clear_rect`, `clear_plane1` | `8 + (w * h) / 4` (`clear_plane1`: `16 + WORLD_PIXELS / 4`) |
+| **VDP** | `vdp.draw_rect` / `vdp.draw_panel` | `8 + 2 * (w + h)` / `12 + (w * h) / 4` |
+| **VDP** | `vdp.draw_glyph` / `vdp.draw_text` | `8 + (64 * min(scale, 8)^2) / 4` / `8 + chars * max(8, (64 * scale^2) / 8)` |
+| **VDP** | `vdp.draw_sprite` | `16 + max(1, (w * h * min(scale, 16)^2) / 4)` |
+| **VDP** | `vdp.draw_image`, `draw_thumbnail`, `draw_image_rect` / `draw_cursor` | `16 + (drawn_w * drawn_h) / 4` / `16 + (w * h) / 8` |
+| **VDP** | `vdp.clear_zbuffer` / `vdp.load_texture` | `16 + z_pixels / 8` / `16` CPU + `32 + pixels / 2` VDP |
+| **VDP** | `vdp.draw_tri` / `draw_tri_tex` / `draw_quad_tex` / `draw_line_z` | `24 + area / 4` / `32 + area / 2` / `48 + area / 2` / `12 + len / 2` |
+| **VDP** | `vdp.project_verts` | `8 + 2 * vertex_count` |
+| **VDP** | `vdp.convert_image` / `vdp.save_image` | `32 + pixels / 2 + (dither ? pixels / 4 : 0)` VDP + `16 + bytes / 16` CPU |
+| **VDP** | `vdp.draw_video_frame` / `media.render` *(on frame blit)* | `32 + (vw * vh) / 4` / `24 + (dw * dh) / 4` |
+| **SCP (`15 MHz`)** | `entity.spawn` / `despawn` / `set_pos` / `get_pos` / `is_valid`, `get_kind`, `count` | `16` / `12` / `8` / `4` / `2` |
+| **SCP** | `entity.find_in_radius` / `entity.find_in_rect` | `16 + search_span / 16 + results * 2` |
+| **SCP** | `map.set_focus` / `set_tile` / `get_tile`, `is_solid`, `get_height`, `is_resident`, `get_stage` / `get_resident_count` | `16 + (2*r + 1)^2 * 4` / `8` / `4` / `2` |
+| **Unmetered (Justified)** | `input.*`, `sys.uptime`/`tick`/`cycles_remaining`/`cycle_info`, `vdp.set_camera`/`plane_opacity`, `audio.set_volume`, `term.get_size`/`is_visible`, `dbg.*` | `0` native cycles — O(1) state/register reads, control toggles, or host diagnostics (Lua VM call instruction metering still applies) |
+
+#### Separated Virtual Accounting vs. Host Performance Telemetry
+- `SystemMonitor::snapshot()` produces [`VmHealthSnapshot`](../crates/at32-core/src/host/monitor/metrics.rs) with two strictly separated sections:
+  - **`virtual_budget` (`VirtualBudgetTelemetry`):** Per-domain (`cpu`, `vdp`, `scp`, `render_cpu`, `render_vdp`, `render_scp`) `clock_hz`, `available`, `accrued`, `total_accrued`, `consumed`, `total_consumed`, `remaining`, `carryover`, `cap`, `clamped`, `peak_consumed`, `avg_consumed`, `exhaustion_count`, `exhausted`, plus `virtual_time_ms` and `hook_instruction_step`. Identical workloads report identical values across fast and slow hosts.
+  - **`host_performance` (`HostPerformanceMetrics`):** Physical host delivery metrics — `wall_tick_duration_ms`, `avg_tick_duration_ms`, `max_tick_duration_ms`, `scheduler_overruns`, `render_deadline_misses`, `repeated_presentation_frames`, `actual_presentation_fps`, and `async_wait_ms`. Host performance limitations are reported here without altering virtual clocks or guest resource budgets.
+
+
+### 2.2 Physical Memory Map, Bus Rules & MMIO Registers
+
+#### Top-Level 32-Bit Physical Address Space (`hw/bus/map.rs`)
+
+| Address Range | Partition | Capacity | Access / Privilege |
+| :--- | :--- | :--- | :--- |
+| `0x0000_0000 .. 0x001F_FFFF` | Kernel / BIOS Reserved SysRAM | `2 MiB` | `KERNEL_RW` (`PrivilegeLevel::Kernel`) |
+| `0x0020_0000 .. 0x01FF_FFFF` | Application Working SysRAM | `30 MiB` (`32 MiB` total) | `APPLICATION_RW` (`PrivilegeLevel::Application`) |
+| `0x0200_0000 .. 0x02BF_FFFF` | Dedicated Prisma VDP VRAM Window | `12 MiB` | `APPLICATION_RW` |
+| `0x0300_0000 .. 0x03FF_FFFF` | Hardware MMIO Registers | `16 MiB` | `APPLICATION_RW` (per-register R/W) |
+| `0xFF00_0000 .. 0xFFFF_FFFF` | Aegis Firmware / BIOS ROM Window | `16 MiB` | `KERNEL_RO` (reads `0xFF`) |
+
+Unmapped gaps (`0x02C0_0000..0x02FF_FFFF` and `0x0400_0000..0xFEFF_FFFF`) fault with `MemoryFault::UnmappedAddress`.
+
+#### VRAM Bus Sub-Regions (`0x0200_0000 .. 0x02BF_FFFF`)
+- `0x0200_0000` (`34,560 B`): `VRAM_PLANE1_FRONT` | `0x0200_8700` (`34,560 B`): `VRAM_PLANE1_BACK` (ends `0x0201_0DFF`)
+- `0x0202_0000` (`311,040 B`): `VRAM_PLANE2_INDICES` | `0x0206_BF40` (`38,880 B`): `VRAM_PLANE2_MASK` (ends `0x0207_571F`)
+- `0x0208_0000` (`311,040 B`): `VRAM_PLANE3_INDICES` | `0x020C_BF40` (`38,880 B`): `VRAM_PLANE3_MASK` (ends `0x020D_571F`)
+- `0x020E_0000` (`1,048,576 B` = `1 MiB`): `VRAM_TILE_BANK` (ends `0x021D_FFFF`; bus dispatch addresses `tile_id = off / 256, pixel = off % 256`)
+
+#### Hardware MMIO Registers (`0x0300_0000`, `256 B` per subsystem)
+
+| Subsystem Base | Offset | Register | Size / Access | Semantics |
+| :--- | :--- | :--- | :--- | :--- |
+| **SYS** `0x0300_0000` | `0x00` / `0x04` / `0x08` / `0x0C` | `CYCLE_COUNT` / `CYCLE_BUDGET` / `TICK_COUNT` / `SIM_HZ` | `u32` R | Telemetry (note: MMIO compat budget/Hz report `2_400_000` / `15`) |
+| **SYS** `0x0300_0000` | `0x10` | `REG_SYS_RESET` | `u32` W | Writing `0xDEAD_DEAD` requests soft reset |
+| **VDP** `0x0300_0100` | `0x00`..`0x02`, `0x03` | `PLANE{1,2,3}_OPACITY` (`0..15`), `ACTIVE_PLANE` (`1..3`) | `u8` RW | Presentation plane controls |
+| **VDP** `0x0300_0100` | `0x04` / `0x08`, `0x0C` / `0x0E` | `CAM_X` / `CAM_Y` (`i32` RW), `SHAKE_X` / `SHAKE_Y` (`i16` R) | RW / R | Camera & active shake offsets |
+| **VDP** `0x0300_0100` | `0x10` / `0x12` | `STATUS` (bit 0 VBlank), `SCANLINE` (`0..431` active, `432..524` blank) | `u16` R | Bus dispatch reports `1` / `432` |
+| **APU** `0x0300_0200` | `0x00`..`0x02`, `0x04` | `MASTER` / `SFX` / `MUSIC` volume (`0..100` RW), `ACTIVE_VOICES` (R bitmask) | `u8` | Audio mixer registers |
+| **INPUT** `0x0300_0300` | `0x00` / `0x02`, `0x04` / `0x06`, `0x08` | `P0_BUTTONS` / `P1_BUTTONS` (`u16` R), `PTR_X` / `PTR_Y` (`i16` R), `PTR_DOWN` (`u8` R) | R | `PTR_DOWN`: bit 0 L, bit 1 R, bit 2 M |
+| **SCP** `0x0300_0400` | `0x00` / `0x04` / `0x08` | `ACTIVE_ENTITIES` / `MAX_ENTITIES` (`512`) / `RESIDENT_CHUNKS` | `u32` R | Co-processor counters |
+
+#### Bus Rules, Partition Allocators, Domain Managers & Lua Heap Ceilings
+- **Endianness & Alignment:** Little-endian. `Byte` (1 B) unaligned; `HalfWord` (2 B) requires `addr & 1 == 0`; `Word` (4 B) requires `addr & 3 == 0`. Fault check order: `MisalignedAccess` → `UnmappedAddress` → `ReadOnlyViolation` → `PrivilegeViolation`.
+- **SysRAM Partitioned Allocators (`hw/bus/ram.rs`):** Both partitions share the single `32 MiB` guest SysRAM backing array (strictly separate from Prisma VDP's dedicated `12 MiB` VRAM) under independent allocation authorities:
+  - **Kernel Partition (`2 MiB`, `0x0000_0000 .. 0x001F_FFFF`):** Managed by `KernelRamAllocator` with 9 attributed categories (`kernel_core`, `process_management`, `scheduler`, `ipc`, `system_services`, `filesystem`, `hardware_state`, `reserved`, `other`), optional guard words, free-block coalescing, high-water peak tracking, and `PrivilegeLevel::Kernel`-only enforcement. Host-side Rust `Vec`/`HashMap` heap allocations are never counted as guest Kernel RAM.
+  - **Application Partition (`30 MiB`, `0x0020_0000 .. 0x01FF_FFFF`):** Managed by `SystemRam` with 4-byte alignment, coalescing free blocks, `((gen << 16) | slot)` generational handles (preventing stale handles and double-free reuse across wrap-around), per-process ownership & quota enforcement (`create_owned_memory_bridge`), and automatic reclamation (`free_by_owner`) on process exit, termination, or crash.
+- **Subsystem Domain Managers (`VramManager`, `RomManager`):**
+  - **Dedicated VRAM (`12 MiB`):** Pre-registers Plane 1 (`69,120 B`), Plane 2 (`349,920 B`), Plane 3 (`349,920 B`), and Resident Tile Bank (`1 MiB`) as overlap-protected fixed regions (`1,817,536 B` total) plus a dynamic coalescing allocator above `0x021E_0000`, keeping host backing bytes distinct from logical guest VRAM occupancy.
+  - **ROM (`16 MiB` Aegis Firmware / BIOS Window):** Immutable mapping telemetry (`image_bytes`, `mapped_bytes`, `resident_bytes`, `unmapped_bytes`, `sections`) plus live `rom_access_violations` tracking on read-only/privilege faults.
+- **Memory Pressure Thresholds:** Kernel `>= 70%` Warning / `>= 85%` Critical; Application SYSRAM `>= 85%` Warning / `>= 95%` Critical. Crossing a threshold raises telemetry alerts in Argus without automatically terminating applications.
+- **Lua Heap Ceilings & GC (Host-Backed, Distinct from Guest SYSRAM):** Enforced per VM by custom C allocator (`at32_lua_alloc`, triggering `LUA_ERRMEM` on breach) with Lua 5.4 Generational GC (`minormul = 15`, `majormul = 25`):
+  - **BIOS Baseline Heap:** `4 MiB` (`DEFAULT_LUA_HEAP_LIMIT = 4,194,304 B`; validated during POST Stage 0 up to `8 MiB`)
+  - **Olympus OS Workstation VM:** `30 MiB` (`OS_HEAP_LIMIT = 31,457,280 B`; allocated post-boot inside `start_operating_system()`)
+  - **Isolated Child VM (`launch_child_process` / `proc.spawn`):** default `2 MiB` (configurable via manifest/request `memory_limit`, minimum `256 KiB`)
+
+### 2.3 Euclid Spatial Streaming Coprocessor (SCP) & Generational Entity Table
+
+- **Chunk Cache:** Up to `64` resident chunks (`MAX_RESIDENT_CHUNKS = 64`), each `16 × 16` tiles (`256` tiles; `TILE_SIZE = 12 px`, `CHUNK_PIXELS = 192 px`). Default `stream_radius = 2` (clamped `1..=3` in `world.set_focus`, streaming `3×3` to `7×7` chunks).
+- **`MapChunk` Binary Layout (`1,544 bytes`, SoA):**
+  - `cx: i32`, `cy: i32`
+  - `ground: [u16; 256]` (layer `0`)
+  - `overlay: [u16; 256]` (layer `1`)
+  - `collision: [u8; 256]` (bit `0x01` = solid; unloaded chunks report `is_solid() == true`)
+  - `height: [u8; 256]` (unloaded chunks report `0`)
+- **6-Stage Lifecycle (`ChunkStage`):** `"unloaded"`, `"queued"`, `"loading"`, `"ready"`, `"resident"`, `"evicting"`. Background worker thread `"at32-streaming-coprocessor"` loads queued chunks asynchronously; staging commits occur deterministically at `commit_tick_boundary(tick)`.
+- **Deterministic Eviction Policy (when resident count `>= 64`):**
+  1. Furthest Chebyshev distance `max(|cx - fcx|, |cy - fcy|)` from focus chunk
+  2. Smallest `last_accessed_tick` (LRU)
+  3. Smallest `insertion_seq` (FIFO)
+  4. Lexicographically smallest `(cx, cy)`
+- **Generational Entity Table:**
+  - Capacity: `512` total entity slots (`MAX_ENTITIES = 512`), `128` AI slots (`MAX_AI_ENTITIES = 128`).
+  - Handle encoding: `{ id: u16, gen: u16 }` packed into 32 bits as `packed = (id << 16) | gen`. Generation starts at `1` and increments on despawn (skipping `0`). Stale handles fail `is_valid()` and return `nil`/`false`.
+  - Record fields: `kind: u16`, `is_ai: bool`, `persistent: bool`, `x: f32`, `y: f32`, `vx: f32`, `vy: f32`, `health: i16`, `max_health: i16`, `chunk_coord: (i32, i32)`.
+  - Chunk eviction despawns non-persistent entities in the evicted chunk while preserving `persistent == true` entities.
+  - Spatial queries (`find_in_radius`, `find_in_rect`) use per-chunk spatial buckets when the query spans `<= 25` chunks, falling back to a 512-slot scan for larger regions.
+
+### 2.4 Prisma VDP (2D Compositor, Palette/LUT, Fonts, Tiles & 3D Rasterizer)
+
+All VRAM planes store **8-bit S144 palette indices (`0..143`)**. Index `0` is an opaque Slate color — transparency on Planes 2 and 3 is carried exclusively by a dedicated **1-bit LSB-first opacity mask** (`1 = opaque`, `0 = transparent`).
+
+#### VRAM Surfaces & Z-Buffers
+
+| Surface | Dimensions | Format & Buffering | Exact Size |
+| :--- | :--- | :--- | :--- |
+| **Plane 1** (`WorldPlane`) | `240 × 144` (3× upscaled) | 8-bit S144, unmasked, Double-Buffered (`front` + `back`), init `40` | `69,120 B` (`67.5 KiB`) |
+| **Plane 2** (`DetailPlane`) | `720 × 432` | 8-bit S144 (`311,040 B`) + 1-bit mask (`38,880 B`), Double-Buffered (`front` + `back`) | `699,840 B` (`~683.4 KiB` total; `349,920 B` / buf) |
+| **Plane 3** (`InterfacePlane`) | `720 × 432` | 8-bit S144 + 1-bit mask, Immediate single-buffered (`buffer` sampled directly) | `349,920 B` (`~341.7 KiB`) |
+| **Plane 1 Z-Buffer** | `240 × 144` | `u16` monotonic depth (cleared to `0xFFFF` / `65535`) | `69,120 B` (`67.5 KiB`) |
+| **Plane 2 Z-Buffer** | `720 × 432` | `u16` monotonic depth (cleared to `0xFFFF` / `65535`) | `622,080 B` (`607.5 KiB`) |
+| **Resident Tile Bank** | Up to `2,048` tiles (`12×12` def or `16×16`) | 8-bit S144 + 1-bit mask (`tile 0` = empty void) | Up to `~324 KiB` (`12×12`) or `~576 KiB` (`16×16`); `1 MiB` bus window |
+| **S144 Palette & Remap LUTs** | `144` RGB + `23,328` LUT entries | `S144_PALETTE` (`432 B`) + `PaletteRemapLut` (`7,776 B`) + `ExtendedPaletteRemapLut` (`23,328 B`) | `31,536 B` (`~30.8 KiB`) |
+| **3D Resident Textures** | Dynamic 1-based slots | S144 indices + optional 1-bit mask | Dynamic heap/VRAM headroom (within `12 MiB` VRAM architecture) |
+| **Host Scanout Buffer** | `720 × 432` | RGBA32 (`alpha = 255`) | `1,244,160 B` (`~1.19 MiB`) |
+
+#### S48 / S144 Palette & Remapping LUT
+- **Three Tone Tiers (`144` colors total):**
+  - `0..47` **Base Tier** (`TONE_BASE = 0`) — authorable S48 baseline.
+  - `48..95` **Shadow Tier** (`TONE_SHADOW = 1`) — cool atmospheric shadow shift (`(idx % 48) + 48`).
+  - `96..143` **Highlight Tier** (`TONE_HIGHLIGHT = 2`) — warm radiance shift (`(idx % 48) + 96`).
+- **Base S48 Groups (`0..47`):**
+  - `0..3` Slate (`#171A24`..`#606B70`) | `4..7` Stone (`#302B2A`..`#81735E`) | `8..11` Earth (`#382E2A`..`#9A7956`) | `12..15` Moss (`#293B32`..`#82916A`)
+  - `16..19` Crimson (`#682D3B`..`#F18476`) | `20..23` Amber (`#78412F`..`#F4B65E`) | `24..27` Verdant (`#315B3C`..`#A0D783`) | `28..31` Azure (`#245D68`..`#9ADBD0`)
+  - `32..35` Arcane (`#303B68`..`#C0C8EB`) | `36..39` Rose (`#783B56`..`#F1B6C7`)
+  - `40..47` Neutrals: `40` `COLOR_VOID_BLACK` (`#0D0E12`), `41` Deep Charcoal (`#252831`), `42` Gunmetal (`#3A3E46`), `43` Stone Gray (`#62666D`), `44` Silver Gray (`#92969A`), `45` Pale Slate (`#C1C3BE`), `46` Warm Parchment (`#E5DFC9`), `47` White (`#FFF8E8`).
+- **Special Indices:** `40` (`COLOR_VOID_BLACK`) is the default Plane 1 clear/fade backdrop. `88` (`Shadow Void Black`, `#050609`) is the universal pitch-black LUT Band `0` target and image letterbox fill. `143` (`Highlight White`, `#FFFFFF`) is pure white.
+- **`ExtendedPaletteRemapLut` (`144 × 9 × 6 × 3 = 23,328 bytes`):**
+  - **9 Brightness Bands (`0..8`):** `[0.0, 0.20, 0.38, 0.56, 0.75, 1.00, 1.25, 1.50, 1.80]`. Band `0` always resolves to `88`; Band `5` with Neutral tint / strength `0` is identity.
+  - **6 Tint Categories (`0..5`):** `Neutral`, `Warm`, `Red`, `Green`, `Cool`, `Arcane`.
+  - **3 Tint Strengths (`0..2`):** `None (0.0)`, `Subtle (0.5)`, `Strong (1.0)`.
+  - Nearest S144 match uses weighted RGB distance `2·Δr² + 4·Δg² + 3·Δb²`.
+
+#### World-Anchored 4×4 Bayer Dithering & Built-In Fonts
+- **4×4 Bayer Matrix (`BAYER_4X4_INT`):** `[[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]]`.
+  - Opacity `0..15`: `0` = invisible, `15` = solid, `1..14` covers pixel when `opacity > BAYER_4X4_INT[y % 4][x % 4]`.
+  - World-anchored queries use Euclidean modulo (`rem_euclid(4)`) so dither patterns never swim during camera movement.
+- **Built-In VDP Fonts (`font.rs`):** Two `8 × 8` 1-bit bitmap fonts (`1,024 B` each, 128 glyphs covering printable ASCII `32..126` plus custom icons at `1..8`, `11..15`):
+  - `FontStyle::Bios` (`"bios"`, default) — classic 8×8 bitmap font.
+  - `FontStyle::Ui` (`"ui"`, `"sans"`, `"crisp"`) — crisp 1 px sans-serif overrides for digits, letters, and punctuation.
+  - *Implementation notes:* `vdp.draw_text` currently clamps `pal_idx` to S48 base indices `0..47` (values `>= 48` fall back to `47`); use `vdp.draw_glyph` for S144 indices `0..143`.
+
+#### 5-Layer Compositor Pipeline & Presentation Effects
+Each presented frame runs `VdpMemory::swap_all()` (copying `Plane 1 back → front` and `Plane 2 back → front`; Plane 3 is immediate) followed by:
+1. **Screen Shake:** Adds deterministic 33.3 ms LCG shake offset (decaying linearly) to camera coordinates.
+2. **Plane 1 Lighting (`240 × 144`):** Applies world-anchored Bayer illumination dither (`spread = 0.15`) and resolves through `ExtendedPaletteRemapLut`.
+3. **3× Upscale & Layer Stack (`720 × 432`):**
+   - **Plane 1** (3× integer nearest) with `plane_opacity[0]` (uncovered pixels fall back to `40`).
+   - **Plane 2** (`front`, where mask = 1) with `plane_opacity[1]`.
+   - **Plane 3** (`buffer`, where mask = 1) with `plane_opacity[2]`.
+4. **Transitions / Wipes:** `HorizontalWipe`, `VerticalWipe`, or `MaskedDissolve` (16×16 procedural mask), filling masked regions with `global_fade_color` (progresses from fully masked at `t = 0` to fully revealed at `t = 1`).
+5. **Global Fade:** `global_fade_level` (`0..15`) dithers `global_fade_color` (`0..47`, default `40`) over the full frame, then maps indices through `S144_PALETTE` to RGBA32.
+- **Easing Curves:** `"linear"` (`t`), `"ease_in"` / `"easein"` (`t²`), `"ease_out"` / `"easeout"` (`t(2 - t)`), `"smooth"` (`t²(3 - 2t)`).
+
+#### Hardware 3D Rasterizer (`at32-vdp::raster3d`)
+- **Depth Encoding:** Camera-space `z` (clamped `>= 0.01`) encodes monotonically to `u16` via:
+  $$\text{depth}_{16}(z) = \left\lfloor \frac{\max(z, 0.01)}{\max(z, 0.01) + 16.0} \times 65534 \right\rfloor \in [0, 65534]$$
+  Z-buffers clear to `0xFFFF` (`65535`); depth test passes strictly when `z16 < zbuf[idx]`.
+- **Winding & Back-Face Culling (`cull_ccw`):** Uses screen-space edge function `(cx - ax)(by - ay) - (cy - ay)(bx - ax)` (`+x` right, `+y` down). Degenerate triangles (`|area| < 1e-4`) are skipped. When `cull_ccw = true`, triangles with `area < 0` (screen-space **CW**) are culled and triangles with `area > 0` (screen-space **CCW**, matching front-facing right-handed Y-up geometry projected with `sy = half_h - cy * focal / cz`) are kept.
+- **Perspective & UVs:** `draw_tri_tex` / `draw_quad_tex` interpolate `1/z`, `u/z`, `v/z` at pixel centers `(px + 0.5, py + 0.5)`. UV `(0, 0)` is top-left, `(1, 1)` is bottom-right. 1-bit texture mask bits of `0` discard the pixel without updating the Z-buffer.
+- **Depth Fog:** When `z_end > z_start` and `z > z_start`, computes `t = clamp((z - z_start)/(z_end - z_start), 0, 1)` and attenuates `shade_band` by `round(t * band)` down toward Band `0` (`88`, pitch black).
+- **`project_verts` Transform:** Takes a 1-based 16-element **row-major** `mat4` (affine top 3 rows `m[1..12]` applied; row 4 ignored) and flat `{x, y, z, ...}` array; projects `cz >= near_z` to `sx = half_w + cx * (focal / cz)`, `sy = half_h - cy * (focal / cz)` (vertices with `cz < near_z` emit `sx = 0, sy = 0, cz`).
+- **Plane 1 vs Plane 2 3D Rendering Mechanics:**
+  - **Plane 1 (`240×144`, unmasked):** Renders into `plane1_world.back` using `z_plane1` (`240×144`), then swaps `back → front` on scanout (`3×` upscaled and subject to Plane 1 ambient lighting). Default `vdp.project_verts` parameters (`half_w = 120, half_h = 72, focal = 160`) target Plane 1.
+  - **Plane 2 (`720×432`, 1-bit masked):** Renders into `plane2_detail.back` using `z_plane2` (`720×432`), then swaps `back → front` on scanout. Every Z-passing pixel (including `draw_tri`, `draw_tri_tex`, `draw_quad_tex`, and `draw_line_z`) sets both `indices[y * 720 + x]` and the 1-bit LSB-first opacity mask (`mask[pi >> 3] |= 1 << (pi & 7)`). Calling `vdp.clear_rect(0, 0, 720, 432, 2)` clears Plane 2's mask to `0` (transparent) so Plane 1 shows through behind 3D geometry. When projecting for Plane 2, pass `half_w = 360, half_h = 216` (and e.g. `focal = 480`) to `vdp.project_verts`.
+  - **Plane 3 (`720×432`, UI):** Has **no** Z-buffer — if `plane` is omitted while `vdp.get_target_plane()` is `3` (the default), 3D calls route to **Plane 2** (`back`). Always pass `plane = 1` or `2` explicitly when mixing 3D and UI.
+  - **Opacity on 3D primitives:** Keep `opacity = 15` for solid 3D geometry (the 3D surface plotter compares `BayerDither::sample_offset` `[-0.5, +0.4375]` against `opacity / 15.0`, so `opacity >= 8` renders 100% solid and `opacity == 0` still plots 50% of pixels).
+
+### 2.5 Syrinx Audio Processing Unit (APU)
+
+- **Sample Rate & Format:** `22,050 Hz` (`SAMPLE_RATE = 22050.0`, `NYQUIST_FREQ = 11,025 Hz`), internal stereo `f32` mixed to interleaved 16-bit signed stereo (`i16`). Host output bridges via a cache-line-padded lock-free `4,096`-frame SPSC ring buffer (`~186 ms`, target latency `551` frames / `~25 ms`) with batched consumer atomics and an adaptive linear resampler (`±0.05%` drift compensation) supporting `F32`, `I16`, `I32`, and `U16` DACs.
+- **8 Identical Dual-Oscillator PSG Voices (`NUM_VOICES = 8`):**
+  - **Voices `0..5` (6 channels):** Music / Sequencer (`music_volume`, paused by `audio.pause_music()`).
+  - **Voices `6..7` (2 channels):** SFX (`sfx_volume`) with priority-aware voice stealing (`priority: 0..255`; prefers idle voice `6` then `7`, steals lower priority or alternates round-robin on tie; rejects if lower priority than both active voices).
+  - **6 Waveforms (`WaveType`):** `Sine`, `Triangle`, `Sawtooth`, `Square` (duty `0.1..0.9`, default `0.5`), `Noise` (16-bit Galois LFSR, seed `0xACE1`, tap `0xB400`), `MetallicNoise` (15-bit LFSR feedback `bit0 ^ bit6`).
+  - **Per-Patch Synthesis Features (`Patch`):** Optional dual-oscillator `wave_type_2` + `mix`, `AdsrEnvelope` (`attack`, `decay`, `sustain_level`, `release`, min `1 ms`), `PitchSweep`, `LfoSettings` (vibrato + tremolo), `RingMod`, `saturation` (`tanh` overdrive `> 1.0`), and `bit_depth` quantization (`< 16`).
+- **Stereo Echo & Master Limiter:** `ECHO_BUFFER_SIZE = 11,025` stereo frames (`0.5 s`; default delay `5,512` frames `~0.25 s`, feedback `0.25`). Master bus applies soft-knee `tanh` limiting above `|sample| > 0.85`.
+- **Dedicated PCM Streaming Ring Buffer (Separate from the 8 PSG Voices):**
+  - Capacity: `PCM_RING_BUFFER_SIZE = 16,384` stereo frames (`~743 ms` at `22,050 Hz` / `~1.48 s` at `11,025 Hz`), mixed additively after echo and scaled by `pcm_volume`.
+  - Accepts `11,025 Hz` stereo (`f32`, unsigned `u8` with `128` silence, or signed `i16 LE` — 2:1 linearly upsampled) and native `22,050 Hz` stereo (`i16 LE`).
+- **5 Built-In Standard SFX Patches (`audio.play_sfx`):**
+  - `"hit"` (Melee Strike), `"crit"` (Critical Cleave), `"player_hurt"` (Player Hurt), `"spark"` (Arcane Spark), `"potion"` (Potion Chime).
+- **`.lpsq` Sequencer Binary Format (`at32-apu/src/lpsq/`):**
+  - **Header (`32 B`, LE):** magic `b"LPSQ"`, `version = 0x0100`, `ticks_per_second` (def `60`), `voice_count` (def `6`), `preset_count` (`<= 64`), `event_count` (`<= 65,536`), `loop_start_tick`, `loop_end_tick`, `total_ticks`, 8 B reserved.
+  - **Presets (`17 + name_len B`):** id, name (`<= 16 B`), primary/secondary wave, mix, duty, ADSR (ms / 0..100), saturation, bit depth, vibrato.
+  - **Events (`delta_ticks: u16`, `tag: u8`, payload):** `0x01` `NoteOn`, `0x02` `NoteOff`, `0x03` `SetVolume`, `0x04` `SetPan`, `0x06` `SetTempo`, `0xFD` `LoopMarker`, `0xFF` `EndOfTrack`.
+
+### 2.6 Input & Peripheral Controller
+
+- **4 Virtual Gamepads (`MAX_PLAYERS = 4`, indices `0..3`):** Latched at `60 Hz` with **SOCD neutral cancellation** (`UP+DOWN` cancels both; `LEFT+RIGHT` cancels both) and **sub-frame pulse latching** (brief taps shorter than `16.67 ms` are preserved in `latched_press_mask` / `latched_release_mask`).
+
+| Virtual Button | Bitmask | Index | Lua Tokens (case-insensitive) | Host Keyboard (P0) | Gamepad (`gilrs`) |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| `DpadUp` | `0x0001` | `0` | `"UP"`, `"DPAD_UP"` | `ArrowUp`, `W` | `DPadUp`, `LeftStickY > 0.5` |
+| `DpadDown` | `0x0002` | `1` | `"DOWN"`, `"DPAD_DOWN"` | `ArrowDown`, `S` | `DPadDown`, `LeftStickY < -0.5` |
+| `DpadLeft` | `0x0004` | `2` | `"LEFT"`, `"DPAD_LEFT"` | `ArrowLeft`, `A` | `DPadLeft`, `LeftStickX < -0.5` |
+| `DpadRight` | `0x0008` | `3` | `"RIGHT"`, `"DPAD_RIGHT"` | `ArrowRight`, `D` | `DPadRight`, `LeftStickX > 0.5` |
+| `ActionA` | `0x0010` | `4` | `"A"`, `"ACTION_A"` | `Space` (+ Left Mouse) | `South` |
+| `ActionB` | `0x0020` | `5` | `"B"`, `"ACTION_B"` | `Left/Right Shift` (+ Right Mouse) | `East` |
+| `ActionX` | `0x0040` | `6` | `"X"`, `"ACTION_X"` | `1` | `West` |
+| `ActionY` | `0x0080` | `7` | `"Y"`, `"ACTION_Y"` | `2` | `North` |
+| `ButtonL1` | `0x0100` | `8` | `"L1"`, `"LB"`, `"BUTTON_L1"` | `3` | `LeftTrigger`, `LeftTrigger2` |
+| `ButtonR1` | `0x0200` | `9` | `"R1"`, `"RB"`, `"BUTTON_R1"` | `4` | `RightTrigger`, `RightTrigger2` |
+| `Start` | `0x0400` | `10` | `"START"` | `Enter`, `NumpadEnter`, `Escape` | `Start` |
+| `Select` | `0x0800` | `11` | `"SELECT"` | `Tab`, `I`, `C` | `Select`, `Mode` |
+
+- **Pointer & Modifiers:** Clamped screen coordinates `0..719 × 0..431` (`world = camera + screen / 3`), 3 mouse buttons (`0`/`"LEFT"`/`"L"`/`"PRIMARY"`, `1`/`"RIGHT"`/`"R"`/`"SECONDARY"`, `2`/`"MIDDLE"`/`"M"`), accumulated wheel `(dx, dy)` cleared each tick, and **3 keyboard modifiers** (`ctrl`, `shift`, `alt` — `super` is not tracked).
+
+### 2.7 Binary Container & Media Formats (`SCART 2.0`, `.sapp`, `.slib`, `.simg`, `.svid`)
+
+#### Unified `.sapp` / `.slib` Container (`at32-package`, Format `2.0`)
+One shared container engine (`Package` / `PackageBuilder`) backs both package kinds up to **`32 MiB`** total (`MAX_SECTION_COUNT = 4,096`, `MAX_SECTION_DECOMPRESSED_SIZE = 16 MiB`):
+- **Header (`64 B` at `0x00`):** `magic` (`b"SAPP"` -> Application/Game, `b"SLIB"` -> Library), `format_version` (`0x0200`), `header_size = 64`, `directory_offset: u64`, `auth_offset: u64`, `auth_reserved_size = 1024`, `package_flags: u32` (upper 16 bits reserved for required reader features; unknown bits rejected), `32 B` reserved carrying `ext_meta_offset: u64` and `ext_meta_size: u64` for `SM20`. `.sapp` and `.slib` are dispatched strictly by container `PackageKind` — a `Library` cannot launch as an application.
+- **Manifest (`296 B` at `0x40`) + `SM20` Extended Metadata (`2.0`):** Fixed-width summary header (`game_id`, `title`, `author`, `version`, `entry_point`, `section_count`, `flags`) paired with the `SM20` binary metadata block encoding `kind`, `id`, `entry`, `icon`, `is_game`, `sprites`, `tiles`, `build_profile` (`debug`/`release`/`hybrid`), `script_format` (`source`/`bytecode`/`hybrid`), `platform` (`AT-32`), `lua_version` (`5.4.6`), `bytecode_abi` (`0x5400`), `requested_permissions`, `memory_limit`, `storage_quota`, `cycle_quota`, host/SLIB `dependencies`, library `exports`, and optional `SCX0` trailing extension metadata (`scx_abi: u32`, `scx_modules: Vec<String>`).
+  - **Capability Policy Boundary:** `requested_permissions` embedded in a package are strictly advisory; Olympus OS never lets a package self-grant capabilities. Actual runtime privileges come exclusively from the OS-granted `AppLaunchRequest`.
+- **Canonical Paths & Section Directory (`66 + path_len B` per entry):** Paths are normalized ASCII-sorted, must begin with `/`, contain no `..`, `.`, `//`, NUL bytes, or duplicates. Entries store FourCC `section_type`, `flags: u16`, `compression: u16` (`0 = None`, `1 = Zstd` level 3; bomb guard rejects `decompressed_size > stored_size * 250` when `stored_size > 1024`), `file_offset`, `stored_size`, `decompressed_size` (must equal `stored_size` when uncompressed), `section_hash` (SHA-256 of stored bytes), `path_len`, UTF-8 `virtual_path`. Entry-point validation in `2.0` requires the exact declared `entry` to exist as `LSRC` or `LUAB` with no silent `/main.lua` fallback.
+  - **FourCC Tags:** `BMET` (`BiosMeta` — up to `16 KiB`, includes `64×64` 4bpp RGB444 artwork), `LSRC` (Lua source), `LUAB` (Lua 5.4.6 bytecode), `SCXC` (`.scx` precompiled `SCX1` `wasm32` native module), `SPRT` (6bpp sprite sheet), `TILE` (tile bank), `MAPP` (map chunk), `LPSQ` (sequencer track), `SFXX` (SFX), `PALT` (palette), `FONT` (font), `DATA` (generic), or `Custom([u8; 4])`.
+- **Authentication, Integrity & Trust (`1,024 B` at `auth_offset`):** `magic = b"AUTH"`, `record_version = 0x0101`, `flags: u16`, `game_id` (`32 B` kept synchronized with manifest identity), `content_hash` (`32 B` SHA-256 finalized after final header/metadata layout), `publisher_public_key` (`32 B` RFC 8032 Ed25519), `publisher_signature` (`64 B` Ed25519 over the `104 B` canonical prefix). Verification reports three independent results:
+  - **Integrity:** All sections decompress within bounds matching `section_hash` and `content_hash` matches.
+  - **Signature:** `Valid`, `Unsigned`, or `Invalid`.
+  - **Trust (`TrustStore`):** `Trusted` (valid signature + key present in `TrustStore`), `ValidUntrusted` (valid signature, unknown key), `Unsigned`, or `Invalid`.
+
+#### Project Manifest (`package.toml`) & Lua Bytecode Profiles (`at32-lua-sys`)
+- **Static Manifests:** Canonical `package.toml` (`[package]`, `[runtime]`, `[build]`, `[permissions]`, `[resources]`, `[dependencies]`, `[library]`) is parsed purely as data; legacy `manifest.lua` files are imported statically without executing Lua code. Never execute package manifests to inspect metadata.
+- **Build Profiles & Vendored Lua 5.4.6 `LUAB`:**
+  - `debug`: Packages `LSRC` `.lua` source files (ideal for Clio editing).
+  - `release`: Compiles `.lua` -> `.luab` (`LUAB`) using the vendored Lua 5.4.6 `luaL_loadbufferx(..., "t")` + `lua_dump(..., strip=true)` pipeline (`ABI 0x5400`); original source stays in the developer's source tree.
+  - `hybrid`: Packages both `.lua` source and `.luab` bytecode (runtime prefers compatible `.luab`; Clio prefers `.lua`).
+  - **Important Semantics:** `LUAB` is standard vendored Lua 5.4.6 VM bytecode loaded explicitly in `"b"` binary mode with header/ABI validation. It reduces startup parsing work, **is still interpreted by the Lua 5.4.6 VM (not native compilation), is NOT a security boundary**, and remains subject to full Rust `at32_cycle_hook` metering and VFS/capability sandboxing.
+
+#### `.SCX` Precompiled Native Execution (`at32-scx`, `at32-scx-compiler`, `at32-scx-runtime`)
+- **Purpose & Portability:** `.scx` accelerates pure numeric/simulation Lua 5.4 functions inside `.sapp` and `.slib` packages by compiling eligible functions ahead of time to sandboxed **`wasm32`** modules executed via **`wasmtime` + Cranelift**. A single `.scx` section is portable across `x86_64` and `aarch64` (including 64-bit Raspberry Pi OS) and executes inside a strict linear-memory sandbox with mandatory Lua `LSRC`/`LUAB` fallback.
+- **`SCX1` Container (`crates/at32-scx`, `64 B` header LE):** `magic = b"SCX1"`, `format_version = 2`, `target = 1` (`Wasm32`), `abi_version = 2`, `lua_abi = 0x5400`, `compiler_version`, `flags` (`SCX_FLAG_STRIPPED`, `SCX_FLAG_HAS_DEBUG_MAP`), `func_count` (`<= 4,096`), `wasm_len` (`<= 8 MiB`), and `payload_sha256` covering the canonical function descriptor table (`ScxFuncDesc`: `symbol_name`, `lua_chunk_path`, `wasm_export_name`, `params: Vec<ScxType>`, `param_access: Vec<ScxBufferAccess>`, `returns: Vec<ScxType>`, `entry_cost`, `source_line`), `wasm32` binary payload, and optional debug map.
+  - **Supported `ScxType` Tags:** `Void`, `I64`, `F64`, `Bool`, `BufF32`, `BufF64`, `BufI32`, `BufU8` (`in`/`out`/`inout` buffer access modes lowered to bounds-checked `(i32 ptr, i32 len)` WASM linear memory arguments with atomic copy-in/copy-back).
+- **Offline Compiler & `at32c` CLI (`crates/at32-scx-compiler`):**
+  - Uses a single-pass `LuaCompilation` frontend via `at32-lua-sys` (`compile_bytecode_pair` + `parse_luab`) -> static analysis (`-- @scx compile|lua`, `-- @scx param <name>: [in|out|inout] <type>`) -> basic-block CFG -> typed SSA/CFG IR -> structured WASM32 lowering with source debug maps.
+  - **Eligible Subset & Fallback Rules:** Scalar `i64`/`f64`/`bool` arithmetic (`+`, `-`, `*`, `/`, `//` floor division, `%` floor modulo, `^`, unary `-`), bitwise ops (`&`, `|`, `~`, `<<`, `>>`), `if/elseif/else`, numeric `for`/`while`/`repeat..until`, `or` defaults, intra-module calls, typed `scx.buffer` operations (`#buf`, `:len()`, `:get(i)`, `:set(i, v)`, `:fill(v)`), and pure `math.*` intrinsics with validated arity (`sin`, `cos`, `tan`, `asin`, `acos`, `atan(x[, y])`, `sqrt`, `abs`, `floor`, `ceil`, `min(...)`, `max(...)`, `fmod(x, y)`, `exp`, `log(x[, base])`). 0-arg or >2-arg `atan`/`log`, zero-arg `min()` / `max()`, open-argument calls (`OP_CALL b == 0`), dynamic tables (`OP_NEWTABLE`), string concatenation (`..`), varargs (`...`), generic `for` iterators, and mutable upvalues cleanly fall back to Lua with line-accurate diagnostics.
+  - **Subcommands (`cargo run -p at32-scx-compiler --bin at32c -- <cmd>`) & Manifest Integrity:** `analyze <file_or_dir.lua>`, `compile <src.lua> --out <mod.scx> [--strip]`, `inspect <mod.scx>`, `verify <mod.scx>`, `build <project_dir> --out <pkg.sapp|slib> [--profile debug|release|hybrid] [--scx auto|off|strict] [--sign <key>]`, and `benchmark <script.lua> <fn_name> [args...]`. `build_scx_package_from_files()` preserves pre-declared `manifest.scx_modules`, rejects missing/duplicate entries and undeclared path collisions, and `ScxModule::decode()`-validates all SCX sections (even under `--scx off`). (`game2d.slib` ships `/scx/noise.scx` built via `at32c build`; `scpkg inspect` and `sys.package_info()` expose `scx_abi`, `scx_modules`, and `SCXC` exports.)
+- **Sandboxed Execution, Memory Isolation & Deterministic Metering (`crates/at32-scx-runtime`, `at32-script`):**
+  - `ScxEngine` enforces `wasmtime::ResourceLimiter` (`MAX_SCX_INSTANCE_MEMORY = 16 MiB` / `256` pages per instance) plus a VM-mode-aware aggregate `ScxMemoryBudget` (`1 MiB` child / `15 MiB` OS) with atomic reservation rollback on failed growth and unconditional release on drop, alongside pre-instantiation import allowlisting (`at32_math::*` only) and `memory64`/shared-memory rejection.
+  - `FUEL_PER_AT32_CYCLE = 16` Wasm fuel per virtual CPU cycle plus centralized `ScxCostSchedule` charges (`at32_math` host imports, byte-sensitive buffer operations, marshalling transfers, and per-page memory growth) are settled **exactly once** before buffer writeback in `scx_dispatch_trampoline` (with `longjmp`-safe stack formatting and preserved `ScxCallMetrics` on `DivZero`, `OutOfBounds`, and generic traps).
+  - **Lua APIs & Inline Buffers:** `scx.buffer("f32"|"f64"|"i32"|"u8", len)` (`:len()`, `#buf`, `:kind()`, `:get(i)`, `:set(i, v)`, `:fill(v)`, `4 MiB` max) stores its backing array inline inside an 8-byte-aligned Lua userdata allocation tracked directly by `MemoryTracker` (with a lightweight `__gc` hook for `buffer_memory_used` telemetry). `scx.bind(tbl, [pkg_scope], [lua_section])` validates strict `lua_tointegerx` integer conversion (falling back to Lua on fractional/`NaN`/`Inf` values), and `scx.info()` / `sys.scx_info()` expose `wasm_memory_used`, `wasm_memory_peak`, `wasm_memory_limit`, `memory_limit_failures`, `buffer_memory_used`, `buffer_memory_peak`, `buffer_alloc_failures`, `buffer_count`, `host_bytes_copied`, `trap_fuel_consumed`, `host_intrinsic_cycles`, and `scx_call_failures`.
+
+#### `.simg` Image & `.svid` Video Formats
+- **`.simg` (`16 B` header LE):** `b"SIMG"`, `version = 1`, `target_plane` (`1` or `2`), `width: u16`, `height: u16`, `flags` (`bit 0 = MASKED`, `bit 1 = ZSTD`), `5 B` reserved; payload is `indices[w*h]` + optional `mask[(w*h+7)/8]` (optionally Zstd-compressed).
+- **`.svid` (`34 B` header LE):** `b"SVID"`, `version` (`1..5`), `width: u16` (`1..4096`), `height: u16` (`1..4096`), `fps: u8` (`>=1`), `audio_sample_rate: u16`, `audio_channels: u8`, `total_frames: u32`, `audio_format: u8` (`0=U8`, `1=I16`, `2=ImaAdpcm`, `3=Ogg`), `audio_blob_offset: u64`, `audio_blob_len: u64`. Per-frame chunks: `frame_type` (`0=I`, `1=XOR P`, `2=MC P/YCbCr420 v5`, `3=Skip`), `audio_len: u16`, `video_len: u32` (`<= 16 MiB`), PCM bytes, Zstd video bytes.
+
+#### `scpkg` CLI Tool Subcommands (`cargo run -p at32-package --bin scpkg -- <cmd>`)
+1. `inspect <package>` — Dump container kind, format version, manifest, runtime ABI, and canonical section directory for `.sapp` or `.slib`.
+2. `verify <package> [--trust-key <hex>] [--trust-file <path>]` — Check container structure, SHA-256 digests, content hash, Ed25519 signature, and publisher trust.
+3. `extract <package> <dest_dir> [--overwrite | --skip]` — Safely extract all sections + reconstructed `package.toml` (enforcing canonical path/symlink containment and explicit conflict policy).
+4. `keygen [--out <key_prefix>]` — Generate an Ed25519 publisher signing seed + public key pair.
+5. `pack --project <dir> --out <app.sapp> [--manifest <toml>] [--profile debug|release|hybrid] [--sign <key>]` (or explicit source list `--out <path.sapp> --title <t> --entry <e> <files...>`) — Deterministically build a `.sapp` package.
+6. `pack-sapp <dir | file.lua> <out.sapp> [--profile debug|release|hybrid] [--sign <key>]` — Build an AT-32 `.sapp` application/game (reads `package.toml` or imports `manifest.lua`).
+7. `pack-slib <dir | file.lua> <out.slib> [--profile debug|release|hybrid] [--sign <key>]` — Build a shared `.slib` library module.
+8. `convert-spritesheet <in.png> <out.sprt> [--tile-w 16] [--tile-h 16] [--prefix name]` — Quantize PNG sheet to 6bpp `SPRT`.
+9. `convert-tilebank <in.png> <out.tbnk> [--tile-size 16]` — Quantize PNG tiles (`12` or `16`) to `TILE`.
+10. `convert-image <in.png> <out.simg> [--plane 1|2] [--width w] [--height h] [--mode fit|cover|stretch|clip|tile] [--no-dither] [--no-compress]` — Convert PNG to `.simg`.
+11. `convert-midi <track.mid> <out.lpsq> [--ticks-per-second 60]` — Convert MIDI to `.lpsq`.
+12. `import-video <in.mp4> <out.svid> [--width 240] [--height 135] [--fps 30] [--rate 22050] [--no-dither] [--ffmpeg <bin>]` — Transcode video via `ffmpeg` to `.svid`.
+
+---
+
+## 3. Olympus Operating System
+
+### 3.1 Kernel Services, Capabilities & Quotas (`at32-services`)
+
+- **Identifiers:** Every client/process owns a **`ClientId(u32)`** (`1` = `system.desktop`, `1..99` reserved for kernel, `100+` allocated to spawned apps) and acquires monotonic `ServiceHandle(u32)` handles via `ServiceRegistry` (which initializes/shuts down services in topological dependency order and automatically revokes all handles and quotas on termination or crash).
+- **Capabilities (`Capability` — 9 variants):** `FsRead`, `FsWrite`, `NetConnect`, `NetListen`, `AudioDirect`, `GfxDirect`, `RawHardware`, `ProcessSpawn`, `SystemAdmin`.
+- **Privilege Separation:** `SystemAdmin` grants write/delete/rename authority over `sys://` and access to OS lifecycle helpers (`sys.repair_os`, `sys.restore_factory`). Normal user applications cannot self-grant `SystemAdmin` or `RawHardware` via `proc.spawn`.
+- **Quota Profiles:**
+
+| Profile | Memory | Storage | Open Handles | Capabilities |
+| :--- | :---: | :---: | :---: | :--- |
+| `ResourceQuota::default()` | `4 MiB` | `16 MiB` | `64` | `FsRead`, `FsWrite` (`1 MB/s` net cap field) |
+| `AppManifest::default_game_app` | `8 MiB` | `4 MiB` | `32` | `FsRead`, `FsWrite`, `AudioDirect`, `GfxDirect` |
+| `proc.spawn` default child | `2 MiB` (min `256 KiB`) | `4 MiB` | `64` | `FsRead`, `FsWrite` (`800,000` cycles/tick, min `50,000`) |
+| `AppManifest::system_app` (`system.desktop`) | `30 MiB` | `64 MiB` | `256` | All except `RawHardware` (`2,400,000` cycles/tick; includes `SystemAdmin`) |
+| `ResourceQuota::system_unrestricted()` | Unlimited | Unlimited | Unlimited | All 9 |
+
+- **Async I/O Service (`async_io`):** Worker-thread pool capped at `32` pending requests per client, `128` total active requests, draining up to `256` completed results per tick deterministically with strict client ownership checks.
+
+### 3.2 Virtual Filesystem (`at32-fs`), Provisioning & Recovery Architecture
+
+- **Path Normalization (`VirtualPath::parse`):** Accepts `scheme://path` or `scheme:/path`, lowercases scheme, converts `\` to `/`, strips leading `/` and `.`, and **strictly rejects any `..` segment or NUL byte with `VfsError::InvalidPath`** (the shell resolves `..` in Lua before invoking VFS). Host-backed drives canonicalize every component and reject symlink escapes.
+- **`VfsError` Variants:** `NotFound`, `AccessDenied`, `AlreadyExists`, `NotADirectory`, `IsADirectory`, `InvalidPath`, `UnmountedScheme`, `ReadOnly`, `QuotaExceeded`, `IoError`.
+
+| Drive | Backend | Access | Mapping & Notes |
+| :--- | :--- | :--- | :--- |
+| `rom://` | `RomBackend` | Read-Only | Immutable three-tier firmware image: `rom://firmware/` (`version`, `motd`), independent `rom://recovery/` (`boot/recovery.lua`, `bin/recovery_sh.lua`, `tools/diagnostics.lua`, `lib/{std,ui}.slib`), and factory payload tier `rom://factory/` (`manifest.json` SHA-256 index + `packages/...`), plus compatibility aliases |
+| `sys://` | `HostDirectoryBackend` | Protected R/W | `<working_dir>/system/` — readable by all processes; writes/deletes/mkdirs/renames gated by `Capability::SystemAdmin`. Hierarchy: `boot/`, `bin/`, `apps/`, `lib/`, `config/`, `fonts/`, `themes/`, `services/`, `manifests/` |
+| `user://` | `HostDirectoryBackend` | Read/Write | `<working_dir>/user/` — personal storage (`Desktop/`, `Documents/`, `Downloads/`, `Applications/`, `bin/`, `lib/`, `config/`, `.local/`) |
+| `ram://` | `RamBackend` | Read/Write | Volatile in-memory scratch disk (`ram://.cache/images/`, bounded by client storage quota) |
+
+- **First-Boot Provisioning, Repair & Recovery Lifecycle (`firmware/os_install.rs`):**
+  - Before booting in `BootMode::Normal`, firmware runs `validate_installed_os()` against `sys://manifests/installed.json`, `sys://boot/manifest.json`, `sys://config/system.json`, and SHA-256 digests of required core files.
+  - **Unprovisioned `sys://`:** Automatically installs the factory image from `rom://factory/` into `sys://` and creates `user://` standard directories.
+  - **Corrupted `sys://`:** Halts normal boot cleanly instead of falling back silently to `rom://`, directing the user to BIOS Setup or the independent **ROM Recovery Environment** (`rom://recovery/boot/recovery.lua`). Recovery supports `status`, `diag`, non-destructive `repair` (preserving `user://` and custom `sys://apps/`), and explicitly confirmed `restore --confirm`.
+- **Shared Library (`.slib`) Resolution Order (`std/init.lua`):**
+  - **Normal Installed Olympus OS (`SCOS.installed_os = true`):** `require()` resolves strictly `user://lib/` → `sys://lib/` (`rom://lib/` is excluded so missing or damaged system libraries cannot be masked silently).
+  - **Recovery Mode (`SCOS.recovery = true`):** `require()` resolves `rom://recovery/lib/` → `rom://lib/`.
+- **Transactional `sys://` Updates (`firmware/os_update.rs`):** Stages updates into `sys://.updates/staging/<id>/`, verifies SHA-256 digests and `at32-package` headers, snapshots replaced files into `sys://.updates/rollback/<id>/` before committing, and supports atomic `rollback_sys_update` and `purge_sys_rollback`.
+
+### 3.3 Virtual Terminal (`at32-term`) & Shell (`rom://bin/sh.lua`)
+
+- **Terminal Modes (`term.set_mode`):**
+  - `"80x25"` / `"standard"` (default): `80 × 25` grid (`8 × 16` cells, centered at `x = 40, y = 16`, `640 × 400` on Plane 3).
+  - `"90x27"` / `"workstation"`: `90 × 27` grid (`8 × 16` cells, full-screen `720 × 432` on Plane 3).
+- **Buffers & Line Editor:** `500`-line scrollback (`PageUp`/`PageDown` scroll by `rows / 2`), `100`-entry deduplicated history (`Up`/`Down`), 4-column tab stops, `Left`/`Right`/`Home`/`End`/`Backspace`/`Delete`, `Tab` VFS-aware command & path completion, `Ctrl+L` clear/redraw, `Ctrl+C` interrupt.
+- **ANSI CSI Escape Support (`ESC [`):**
+  - Cursor: `A`, `B`, `C`, `D`, `H`/`f` (CUP), `G` (CHA), `s`/`u` (save/restore), `?25h`/`?25l` (cursor visibility).
+  - Erase: `0J`/`1J`/`2J`/`3J`, `0K`/`1K`/`2K`.
+  - SGR (`m`): `0` reset, `1`/`22` bold, `4`/`24` underline, `7`/`27` inverse, `38;5;N`/`48;5;N` (S48 `N % 48`), `39`/`49` default FG (`47`) / BG (`0`).
+  - Standard S48 SGR mapping: FG `30..37` → `[0, 20, 18, 22, 17, 21, 19, 47]`; BG `40..47` → `[0, 4, 2, 6, 1, 5, 3, 46]`; Bright `90..97` / `100..107` → `[8, 28, 26, 30, 25, 29, 27, 47]`.
+- **Shell Syntax (`rom://bin/sh.lua`):**
+  - `#` full-line comments, `'...'` literal quotes, `"..."` quotes with `\n`, `\t`, `\<char>`, `$VAR` / `${VAR}` expansion, unquoted `\` escapes, `|` pipelines, `>` overwrite / `>>` append redirection, `&&` conditional chaining, 1-level aliases (`cls=clear`, `dir=ls`), scheme shorthands (`cd rom`, `cd user`), `user://.sh_history` persistence, and `user://.shrc` startup script.
+  - Unrecognized commands resolve via `cwd` then `PATH` (`user://bin;user://apps;sys://bin;sys://apps;rom://bin;rom://apps`) for `.sapp` or `.lua`.
+- **All 48 Shell Built-In Commands:**
+  - **System & Process (21):** `help [cmd]`, `hotkeys`, `ver`, `uptime`, `mounts`, `drives` (alias), `tasks`, `ps`, `spawn <path> [id]`, `suspend <id>`, `resume <id>`, `restart <id>`, `kill <app_id|task_#>`, `clear`, `env`, `export [K=V ...]`, `unset <VAR ...>`, `alias [k=v|k]`, `history`, `reboot`, `exit`.
+  - **Filesystem & Text (15):** `pwd`, `cd [path]`, `ls [-l] [path]`, `stat <path>`, `cat [file...]`, `head [-n N|-N] [file]`, `tail [-n N|-N] [file]`, `grep [-i] <pat> [file]`, `echo [text...]`, `touch <file>`, `mkdir [-p] <path>`, `rmdir [-r|-rf] <path>`, `rm [-r|-rf|-fr] <path>`, `cp <src> <dst>`, `mv <src> <dst>`.
+  - **Apps, Converters & Network (12):** `run <script.lua|app.sapp> [args...]`, `fetch <url>`, `edit <file>`, `sysmon`, `player [file]`, `play [file]` (alias), `imgconv <src> <dst> [--plane 1|2] [--mode ...] [--no-dither] [--no-compress]`, `vidconv <src> <dst.svid> [--width 240] [--height 135] [--fps 20] [--rate 22050] [--audio adpcm|ogg|pcm] [--no-dither]`, `audconv <src> <dst> [--rate 22050] [--tps 60]`, `git <cmd> [args...]`, `desktop`, `pack <file.lua|dir> [out.sapp] [title]`.
+  - *(Note: `diag` appears in `help` text, but has no registered command handler in `cmds_sys.lua`.)*
+
+### 3.4 Asynchronous Networking & Host Git Bridge
+
+- **`at32-net`:**
+  - **DNS:** Synchronous `net.resolve` with `300 s` TTL cache (`Capability::NetConnect`).
+  - **HTTP/HTTPS (`ureq`):** Async via `AsyncIoService`, default timeout `10,000 ms` (`timeout_ticks = ceil(timeout_ms * 60 / 1000)` = `600` ticks at `60 Hz`), max `5` redirects, `16 MiB` response body cap (`MAX_HTTP_BODY_BYTES`), non-2xx responses return normally with `status`. Charset transcoding (UTF-8 / ISO-8859-1 / Windows-1252) exposed via `net.transcode`.
+  - **UDP:** Non-blocking sockets (`4,096 B` receive buffer). Ephemeral bind (`*:0`) requires `NetConnect`; explicit ports require `NetListen`.
+  - **TCP:** Implemented in Rust `at32-net`, intentionally **not** exposed to Lua `net.*`.
+- **Host Git Bridge (`git.*`):** Resolves `git` via `at32-host-tools` (`AT32_GIT_BIN` / `GIT_PATH`, managed tools directory, `<exe_dir>` / `<exe_dir>/tools/mingit/cmd/git`, `PATH`, or standard install paths), and confines execution to host-backed drives (`user://` RW; `sys://` RO allowing only read-only subcommands: `blame`, `cat-file`, `describe`, `diff`, `help`, `log`, `ls-files`, `ls-tree`, `rev-parse`, `shortlog`, `show`, `status`, `version`, single-arg `branch`). Isolates with `GIT_CEILING_DIRECTORIES`, `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, `GIT_EDITOR=true`, `-c color.ui=never`, and supplies fallback identity `AT-32 User <user@at32.workstation>` when unconfigured. `git.spawn` auto-injects `--progress` for `clone`/`fetch`/`pull`/`push`.
+
+### 3.5 Process Lifecycle & IPC (`at32-app`)
+
+- **States (`AppState`):** `Unloaded`, `Loaded`, `Running`, `Suspended`, `Terminated(exit_code)`, `Crashed(reason)`.
+  - Legal transitions: `Unloaded → Loaded|Running`; `Loaded → Running|Terminated|Crashed`; `Running ↔ Suspended`; `Running|Suspended → Terminated|Crashed`; `Terminated|Crashed → Loaded|Running` (re-launch).
+- **App IDs:** Normalized ASCII lowercase `[a-z0-9_.-]`, non-empty, no `".."`. `"system.desktop"` is protected from overwrite or termination via `proc.*`.
+- **Child VM Scheduler:** Round-robin across running non-system `AppContext`s. `MAX_AUTO_RESTARTS = 3` when `restart_on_crash = true`. On exit/crash, `"system.desktop"` receives an IPC notification with topic `"proc.exited"` or `"proc.crashed"`.
+- **IPC Mailboxes (`at32-services::ipc`):** Addressed by normalized **app ID string** (e.g., `"system.desktop"`), NOT numeric PID. FIFO queue with `MAX_MAILBOX_DEPTH = 128` messages, `MAX_IPC_PAYLOAD_BYTES = 64 KiB`, topic length `1..128` bytes.
+
+### 3.6 Olympus Desktop, Configuration & Application Suite
+
+#### Embedded `.sapp` Applications & `.slib` Libraries (`rom://`)
+
+| App / Library | Package Path | Manifest `id` | Role |
+| :--- | :--- | :--- | :--- |
+| **Olympus Desktop** | `rom://apps/desktop.sapp` | `system.desktop` | Top panel (`Applications`, `Places`, `System`), 4 virtual workspaces, volume/clock/sysmon widgets, wallpaper, `.link` icons, right-click `New...` menu, auto-seeded user directories (`Desktop`, `Documents`, `downloads`, `Pictures`, `Music`, `Videos`) |
+| **Hermes Files** | `rom://apps/files.sapp` | `system.files` | File manager with system directory sidebar (`Home`, `Desktop`, `Documents`, `Downloads`, `Pictures`, `Music`, `Videos`, `Recycle Bin`), unabbreviated action buttons, featured right-click `New...` menu, multi-select, copy/cut/paste, drag-move, trash/restore, properties, Open Terminal Here (`data.mime`, `data.config`, `sys_kit.path`, `core.text` `.slib`s) |
+| **Hephaestus Terminal** | `rom://apps/terminal.sapp` | `system.terminal` | Multi-tab windowed terminal defaulting to `user://`, tab completion |
+| **Clio Editor** | `rom://apps/edit.sapp` | `system.edit` | Code/text editor with syntax highlighting, `dbg.*` coroutine debugger, Package Inspector/Extractor/Disassembler & `.sapp` builder (`Debug`/`Release`/`Hybrid`) |
+| **Iris Paint** | `rom://apps/iris.sapp` | `system.iris` | Raster paint & illustration program (up to 4 layers, brushes, spray, shapes, Bayer-dithered gradient, procedural `noise.slib` fills, `.simg`/`.png` export, Set as Wallpaper) |
+| **Tessera Sprite** | `rom://apps/sprite.sapp` | `system.sprite` | Dedicated pixel-art, 3×3 tile-wrap & frame-animation studio (`8×8`..`64×64`, onion skin, timeline, `.simg` spritesheet & `.png` export) |
+| **Helios Viewer** | `rom://apps/imgview.sapp` | `system.imgview` | Standalone image & `.simg` viewer (zoom/pan, sibling nav, convert, set wallpaper, trash) |
+| **Apollo Browser** | `rom://apps/browser.sapp` | `system.browser` | Multi-tab retro browser (DuckDuckGo, `wiki://` Wikipedia reader, multi-source Photo Search: Web Photos/Openverse/NASA/Commons/Archive, Readability, offline HTML+asset saving) |
+| **Orpheus Player** | `rom://apps/player.sapp` | `system.player` | `.svid`/ffmpeg video, `.wav`/`.mp3`/`.ogg` audio, `.lpsq`/`.mid` music player |
+| **Argus Monitor** | `rom://apps/sysmon.sapp` | `system.sysmon` | Two-tab layout (`Overview` 2×2 live cards + system summary; `Tasks & Memory` with live 3-card `Kernel`/`App RAM`/`VRAM` strip and 4 sub-tabs: `Apps & Tasks` per-app CPU/VDP/SCP/RAM + pinned `TOTAL` row, `SYSRAM`, `VRAM/ROM/NV`, `Alerts`), `Refresh`, `Options v` dropdown, `Focus`/`Restart`/`End Task` actions, and hover tooltips |
+| **Athena Settings** | `rom://apps/settings.sapp` | `system.settings` | Display, font, audio, input, and wallpaper settings |
+| **Pythagoras Calc** | `rom://apps/calc.sapp` | `system.calc` | Desktop calculator |
+| **Pulsar Pong** | `rom://apps/pong.sapp` | `system.pong` | Arcade cyber-synth Pong game (with embedded `/icon.simg` & `rom://icons/pong.simg`) |
+| **Standard Library** | `rom://lib/std.slib` | `system.lib.std` | Packed copy of `rom://lib/std.lua` (`SCART 2.0` Release `LUAB` by default) |
+| **UI Framework** | `rom://lib/ui.slib` | `system.lib.ui` | Packed copy of `rom://lib/ui.lua` (`SCART 2.0` Release `LUAB` by default) |
+| **Core Utilities** | `rom://lib/core.slib` | `system.lib.core` | `core.{collections, text, mathx, events, log, datetime}` (with SCX-accelerated `mathx`) |
+| **Data & Formats** | `rom://lib/data.slib` | `system.lib.data` | `data.{json, url, mime, config, ini}` |
+| **Procedural Noise** | `rom://lib/noise.slib` | `system.lib.noise` | SCX-accelerated `value2d`, `fbm2d`, `ridged2d`, `value3d`, `fbm3d`, `ridged3d`, and `fill_f32` |
+| **Deterministic PRNG** | `rom://lib/random.slib` | `system.lib.random` | Seeded `SplitMix32` / `Xorshift32` PRNG (`new`, `int`, `float`, `range`, `bool`, `pick`, `shuffle`, `weighted`) |
+| **Cryptography** | `rom://lib/crypto.slib` | `system.lib.crypto` | Pure Lua 5.4 `sha256`, `hmac_sha256`, `crc32`, `fnv1a`, `chacha20`, `hex_encode/decode`, `constant_time_eq` |
+| **Compression** | `rom://lib/zro.slib` | `system.lib.zro` | Streaming `ZRO2` archiver (`SC-47`), `compress`/`decompress` (`ZRO1` LZSS), and `compress_rle`/`decompress_rle` (`ZR1R` RLE) |
+| **Extended UI Kit** | `rom://lib/ui_kit.slib` | `system.lib.ui_kit` | `ui_kit.{layout, widgets, dialogs, anim, color}` |
+| **System Kit** | `rom://lib/sys_kit.slib` | `system.lib.sys_kit` | `sys_kit.{path, shparse, prefs, notify, perms}` |
+| **Network Kit** | `rom://lib/net_kit.slib` | `system.lib.net_kit` | `net_kit.{http, cache}` |
+| **Storage Kit** | `rom://lib/store.slib` | `system.lib.store` | `store.vfs` |
+| **2D Game Toolkit** | `rom://lib/game2d.slib` | `system.lib.game2d` | `game2d.{vec2, geom, collision, camera, random (aliases random.slib), noise, particles, pathfinding, scene}` |
+| **3D Game Toolkit** | `rom://lib/game3d.slib` | `system.lib.game3d` | `game3d.{vec3, mat4, quat, camera, mesh, lighting, render, collision}` (over `vdp.project_verts` & `draw_tri*`) |
+| **Audio Kit** | `rom://lib/audio_kit.slib` | `system.lib.audio_kit` | `audio_kit.sfx` (throttled SFX & bus volume helpers over Syrinx APU) |
+
+- **System App Source Layout (`crates/at32-fs/assets/rom/bin/`):** Single-file system apps live directly in `rom/bin/<app>.lua`, and multi-file system apps colocate their submodules alongside their entry script (`rom/bin/apollo.lua` + `rom/bin/apollo/*.lua`; `rom/bin/sh.lua` + `rom/bin/sh/*.lua`), keeping `rom/lib/` reserved for shared libraries (`.lua`/`.slib`).
+- **Clio Package Workflow (`edit.lua`):** Use **File -> Open Package...** or the **`Pkg`** menu to inspect any `.sapp` or `.slib` metadata, publisher signature/trust state, and section tree; **Open Section** recovers exact `.lua` (`LSRC`) source directly into the editor; **Extract Section / Extract All...** writes verified sections and `package.toml` under explicit conflict rules without executing package code; **Disassemble LUAB** lists Lua 5.4 VM opcodes; **Decompile LUAB (Lossy)** performs best-effort source reconstruction clearly tagged as lossy (never claiming exact source recovery from stripped bytecode); **Set Project Root** + **Build SAPP / Build SLIB** compiles source directories through the `at32-scx-compiler` pipeline under `Debug`, `Release`, or `Hybrid` profiles with `auto`, `strict`, or `off` SCX policy, logging per-file SCX eligibility and fallback reports into the Output drawer.
+
+#### Desktop Shortcuts, `.link` Format & `user://.config/*`
+- **Active UI Keybindings (`ui/input.lua`):** `Ctrl+1`..`Ctrl+4` (switch workspace), `F11` (toggle window fullscreen), `Esc` (dismiss alert / menu / taskview / context menu / fullscreen / blur text input), text-input editing (`Ctrl+A/C/X/V`, `Shift+Arrows`, `Home`/`End`).
+- **Desktop `.link` Format (`user://Desktop/*.link`):** Plain `key=value` lines:
+  ```ini
+  name=My App
+  target=user://apps/my_app.sapp
+  kind=app
+  ```
+  (`kind`: `link`, `app`, `browser`, `term`, `folder`, `file`).
+- **Configuration Files (`user://.config/`):** `wallpaper.path`, `wallpaper.mode` (`cover|fit|tile|stretch|clip`), `desktop_icons.pos`, `desktop_seeded_v6`, `trash.meta`, `font.mode` (`ui|bios`), `clock.cfg`, `audio.cfg`, `input.cfg`, `topbar_sysmon.cfg`, `files.show_hidden`, `files.view_mode`, `bookmarks.txt`, `browser_history.txt`, `apollo_weather.json`.
+
+---
+
+## 4. Lua 5.4.6 API Reference
+
+### 4.1 Sandbox, Lifecycle Callbacks & Global Namespaces
+
+- **Lua Engine:** Lua **5.4.6** (`LUA_COMPAT_5_3`). Chunk loader enforces **text chunks only** (`mode = "t"`; binary bytecode is rejected).
+- **Enabled Standard Libraries:** `base`, `coroutine`, `table`, `string`, `math`, `utf8`.
+- **Disabled / Removed:** `io`, `os`, `package`, `debug`, `dofile`, `loadfile` are `nil` (not compiled into the VM). In Olympus OS, `require` is provided by `rom://lib/std.lua` and gated debugging by `dbg.*`.
+- **`print(text)` Caveat:** Global `print` is bound directly to `term.print`, which outputs **only its first string/number argument** (it does not concatenate multiple arguments with tabs like stock Lua `print`). Use `print("a " .. tostring(b))`.
+- **Exact Lifecycle Callbacks Invoked by `LuaVm`:**
+  1. **Top-level chunk:** Executed once when the cartridge/script loads.
+  2. **`at32_tick(dt, tick)`:** Invoked at `60 Hz` (`dt` in seconds, `tick` integer counter).
+  3. **`at32_render(alpha)`:** Invoked at `60 Hz+` presentation rate (`alpha` interpolation factor `[0.0, 1.0]`) with an isolated `600,000`-cycle budget.
+  4. **`sh.tick()`:** Invoked every tick in Olympus OS mode when global `sh.tick` is a function (drives `task.tick()`).
+  *(Note: `init()`, `update()`, and `render()` are **not** called by `LuaVm` — always define `at32_tick` and `at32_render`.)*
+- **Global Namespaces & Aliases:**
+  - `vdp` = `gfx` = `at32.vdp` = `at32.gfx`
+  - `input` = `at32.input` | `audio` = `at32.audio` *(no `sfx` alias)*
+  - `world` = `map` = `at32.world` = `at32.map`
+  - `entity` = `scp` = `at32.entity` = `at32.scp`
+  - `storage` = `project` = `at32.storage` = `at32.project`
+  - `memory` = `at32.memory` | `fs` = `at32.fs` | `sys` = `at32.sys` | `term` = `at32.term`
+  - `proc` = `at32.proc` | `ipc` = `at32.ipc` | `net` = `at32.net` | `git` = `at32.git` | `media` = `at32.media` | `dbg` = `at32.dbg` | `scx`
+  - Legacy top-level helpers also aliased directly on `at32.*`: `get_cycles_remaining`, `get_memory_used`, `button_down`, `pointer_pos`, `draw_text`, `set_font`, `get_font`, `fill_rect`, `fill_rect_dither`, `draw_rect`, `clear_rect`, `draw_panel`, `set_clip`, `clear_clip`, `draw_sprite`, `draw_image`, `draw_thumbnail`, `draw_image_rect`, `draw_cursor`, `save_image`, `convert_image`.
+
+### 4.2 `vdp` (`gfx`) — Graphics, Palette, 2D, Video & 3D Rasterizer
+
+**Constants:** `vdp.S48_PALETTE_SIZE = 48`, `vdp.S144_PALETTE_SIZE = 144`, `vdp.TONE_BASE = 0`, `vdp.TONE_SHADOW = 1`, `vdp.TONE_HIGHLIGHT = 2`.
+*(All pixel coordinates are 0-based. Optional `[plane]` defaults to `vdp.get_target_plane()`, initially `3`.)*
+
+#### Palette
+| Function | Signature & Defaults | Returns |
+| :--- | :--- | :--- |
+| `vdp.to_shadow` | `(pal_idx)` | `int` (`48..95`) |
+| `vdp.to_highlight` | `(pal_idx)` | `int` (`96..143`) |
+| `vdp.to_base` | `(pal_idx)` | `int` (`0..47`) |
+| `vdp.tone` / `vdp.resolve_color` | `(pal_idx, [tier = 0])` — `tier`: `0`/`"base"`, `1`/`"shadow"`, `2`/`"highlight"` | `int` (`0..143`) |
+| `vdp.get_palette_rgb` | `(pal_idx)` — modulo `144` | `r, g, b` (`0..255`) |
+
+#### 2D Shapes, Text & Clipping
+| Function | Signature & Defaults | Notes |
+| :--- | :--- | :--- |
+| `vdp.fill_rect` | `(x, y, w, h, pal_idx, [plane])` | `pal_idx` `0..143`; supports Planes 1, 2, 3 |
+| `vdp.fill_rect_dither` | `(x, y, w, h, pal_idx, [opacity = 8], [plane])` | `opacity` `0..15`; masked Planes 2, 3 only |
+| `vdp.draw_rect` | `(x, y, w, h, pal_idx, [plane])` | 1 px outline; supports Planes 1, 2, 3 |
+| `vdp.clear_rect` | `(x, y, w, h, [plane])` | Plane 1 fills `40`; Planes 2/3 clear mask + index `0` |
+| `vdp.draw_panel` | `(x, y, w, h, border_idx, bg_idx, [plane])` | Masked Planes 2, 3 only; `0..143` |
+| `vdp.draw_text` | `(text, x, y, scale, [pal_idx = 47], [plane], [font])` | `scale >= 1`; `pal_idx` `0..47` (`>=48` falls back to `47`); `font`: `"ui"`/`"sans"`/`"crisp"` else `"bios"`; Planes 2, 3 only |
+| `vdp.draw_glyph` | `(ascii, x, y, scale, pal_idx, [plane])` | `ascii % 128`, `scale >= 1`, `pal_idx` `0..143`; Planes 2, 3 only |
+| `vdp.set_font` / `vdp.get_font` | `set_font(name)` / `get_font() -> "ui"\|"bios"` | `"ui"`/`"sans"`/`"crisp"` → UI, else BIOS |
+| `vdp.set_clip` / `vdp.clear_clip` | `set_clip(x, y, w, h, [plane])` / `clear_clip([plane])` | Clamped to `720×432`; masked Planes 2, 3 only |
+
+#### Sprites, Images & Video
+Valid fit `mode` strings: `"fit"` (default for images), `"cover"`/`"fill"`/`"crop"` (default for thumbnails), `"stretch"`, `"clip"`/`"center"`, `"tile"`/`"repeat"`. Supported inputs: `.simg`, `.png`, `.gif`, `.jpg`, `.jpeg`.
+
+| Function | Signature & Defaults | Returns |
+| :--- | :--- | :--- |
+| `vdp.draw_sprite` | `(name, x, y, scale, [opacity = 15], [plane])` | none (`scale` `1..16`, `opacity` `0..15`, Planes 2/3) |
+| `vdp.draw_image` | `(path, [x = 0], [y = 0], [plane], [mode = "fit"], [dither = true])` | `true` or `(false, err)` *(note: `x, y` ignored; blits full plane by `mode`)* |
+| `vdp.draw_thumbnail` | `(path, x, y, w, h, [plane], [mode = "cover"])` | `true` or `(false, err)` (`w: 8..360`, `h: 8..240`, Planes 2/3) |
+| `vdp.draw_image_rect` | `(path, vx, vy, vw, vh, [plane], [zoom_pct = 0], [pan_x = 0], [pan_y = 0])` | `(true, img_w, img_h)` or `(false, err)` (`zoom_pct <= 0` fits; `>0` scales `0.1..8.0×`) |
+| `vdp.draw_cursor` | `(path, x, y, [plane = 3])` | `true` or `(false, err)` (`.simg` only, cached) |
+| `vdp.save_image` | `(path, [plane])` | `true` or `(false, err)` (writes RGBA8 PNG via VFS) |
+| `vdp.convert_image` | `(src, dst, [plane = 2], [mode = "fit"], [dither = true], [compress = true])` | `true` or `(false, err)` (writes `.simg` or `.png`) |
+| `vdp.get_video_info` | `(path)` | `{ width, height, fps, total_frames, audio_rate, channels, audio_format, duration_ms }` or `(nil, err)` |
+| `vdp.draw_video_frame` | `(path, [x = 0], [y = 0], [plane = 2], [push_audio = true])` | `bool` (`true` if frame drawn, `false` on EOF/error; auto-rewinds on EOF) |
+| `vdp.close_video` | `(path)` | none |
+
+#### Planes, Camera & Presentation
+| Function | Signature & Defaults | Returns / Notes |
+| :--- | :--- | :--- |
+| `vdp.set_target_plane` / `get_target_plane` | `(plane)` / `() -> int` | Accepts `1..3` (default `3`) |
+| `vdp.set_plane1_pixel` / `get_plane1_pixel` | `(x, y, pal_idx)` / `(x, y) -> int\|nil` | `0 <= x < 240`, `0 <= y < 144` |
+| `vdp.clear_plane1` | `([pal_idx = 40])` | Fills Plane 1 back buffer |
+| `vdp.set_camera` / `get_camera` | `(x, y)` / `() -> x, y` | Also aliased on `world` / `map` |
+| `vdp.set_opacity` | `(target, opacity)` | `target`: plane int, sprite string, or table (`name`/`id`/`plane`; updates `target.opacity`) |
+| `vdp.set_plane_opacity` / `get_plane_opacity` | `(plane, opacity)` / `(plane) -> int` | `opacity` `0..15`; setter cancels active plane fade |
+| `vdp.fade_plane` | `(plane, from, to, ms, [easing="linear"])` **or** `(plane, { from=0, to=15, duration=1000, easing="linear" })` | Time-based plane opacity animation |
+| `vdp.fade_sprite` / `get_sprite_opacity` | `(name_or_tbl, from, to, ms, [easing])` or `(name_or_tbl, opts)` / `(name_or_tbl) -> int` | Default sprite opacity `15` |
+| `vdp.set_global_fade` / `get_global_fade` | `(level, [color=40])` or `({ opacity=15, color=40 })` / `() -> int` | `color` clamped to S48 `0..47` else `40` |
+| `vdp.fade_screen` | `(from, to, ms, [easing="linear"], [color=40])` **or** `({ from, to, duration, easing, color })` | Global screen fade animation |
+| `vdp.shake_screen` | `(intensity, ms)` **or** `({ intensity=4, duration=500 })` | `intensity >= 1`, `duration >= 1` |
+| `vdp.transition` | `(name, [opts_table])` | `name`: `"wipe_h"`/`"horizontal_wipe"`, `"wipe_v"`/`"vertical_wipe"`, else dissolve. **`opts_table` ONLY:** `{ duration=1000, direction="in"\|"out", easing="linear" }` |
+| `vdp.start_wipe` | `(horizontal: bool, forward: bool, duration_ms, [easing="linear"])` | 4 **positional** arguments |
+| `vdp.cancel_transition` / `is_animating` | `()` / `() -> bool` | Cancel or query active presentation animations |
+| `vdp.reset_presentation` | `()` | Resets opacities/fades/shake/transition/target plane `3` and clears Planes 2 & 3 (keeps camera) |
+
+#### Hardware 3D & Z-Buffer
+> **Plane Warning:** Only Plane `1` (`240×144`) and Plane `2` (`720×432`) have Z-buffers. Plane `3` has **no** Z-buffer; if `[plane]` is omitted while `vdp.get_target_plane()` is `3` (default), 3D calls route to Plane `2`'s back buffer. Pass `plane = 1` or `2` explicitly.
+
+| Function | Signature & Defaults | Returns / Notes |
+| :--- | :--- | :--- |
+| `vdp.clear_zbuffer` | `([plane])` | `1`, `2`, or `nil` (clears both to `65535`) |
+| `vdp.set_ztest` | `([enabled = true], [plane])` | `1`, `2`, or `nil` (both) |
+| `vdp.set_depth_fog` / `clear_depth_fog` | `([z_start = 10.0], [z_end = 200.0])` / `()` | `z_end <= z_start` disables fog |
+| `vdp.load_texture` | `(path)` | `tex_id: int (>=1)` or `(nil, err)` (requires VFS — Olympus OS mode) |
+| `vdp.free_texture` | `(tex_id)` | `bool` |
+| `vdp.draw_tri` | `(x0,y0,z0, x1,y1,z1, x2,y2,z2, pal_idx, [band=5], [plane], [opacity=15], [cull_ccw=false])` | `pal_idx: 0..143`, `band: 0..8`; pass `plane = 1` or `2` |
+| `vdp.draw_tri_tex` | `(x0,y0,z0,u0,v0, x1,y1,z1,u1,v1, x2,y2,z2,u2,v2, tex_id, [band=5], [plane], [opacity=15], [wrap_uv=false], [cull_ccw=false])` | Perspective-correct textured triangle with 1-bit mask cutout; pass `plane = 1` or `2` |
+| `vdp.draw_quad_tex` | `(x0,y0,z0, x1,y1,z1, x2,y2,z2, x3,y3,z3, tex_id, [band=5], [plane], [opacity=15], [wrap_uv=false], [cull_ccw=false])` | 2 triangles `(0,1,2)` & `(0,2,3)` with UVs `(0,0),(1,0),(1,1),(0,1)`; pass `plane = 1` or `2` |
+| `vdp.draw_line_z` | `(x0,y0,z0, x1,y1,z1, pal_idx, [band=5], [plane])` | Integer endpoints, float `z`, `1/z` depth-tested; pass `plane = 1` or `2` |
+| `vdp.project_verts` | `(mat4, verts_flat, [half_w=120], [half_h=72], [focal=160], [near_z=0.1])` | `{ sx0, sy0, cz0, ... }` (defaults target Plane 1 `240×144`; pass `360, 216, 480` for Plane 2 `720×432`) |
+
+### 4.3 `input` — Gamepad, Pointer & Modifiers
+
+| Function | Aliases | Signature & Defaults | Returns |
+| :--- | :--- | :--- | :--- |
+| `input.button_down` | `at32.button_down` | `(btn = "A", player = 0)` | `bool` (`player` clamped `0..3`) |
+| `input.button_pressed` | `input.button_just_pressed` | `(btn = "A", player = 0)` | `bool` (rising edge / latched tap) |
+| `input.button_released` | `input.button_just_released` | `(btn = "A", player = 0)` | `bool` (falling edge / latched release) |
+| `input.pointer_pos` | `at32.pointer_pos` | `(player = 0)` | `x, y` (`0..719`, `0..431`) |
+| `input.pointer_down` | — | `(mb = "LEFT")` | `bool` (always reads Player 0) |
+| `input.pointer_pressed` | `input.pointer_just_pressed` | `(mb = "LEFT")` | `bool` (Player 0 rising edge) |
+| `input.pointer_released` | `input.pointer_just_released` | `(mb = "LEFT")` | `bool` (Player 0 falling edge) |
+| `input.pointer_wheel` | — | `()` | `dx, dy` (Player 0 wheel delta) |
+| `input.modifiers` | — | `()` | `{ ctrl: bool, shift: bool, alt: bool }` |
+| `input.modifier_down` | — | `(name)` | `bool` (`"ctrl"`/`"control"`, `"shift"`, `"alt"`) |
+
+### 4.4 `audio` — Synth, Sequencer & PCM
+
+Volume setters accept `0.0..1.0` **or** `0..100` (values `> 1.0` are automatically divided by `100.0`). `play`, `play_sfx`, `play_music` enforce `Capability::AudioDirect`.
+
+| Function | Signature & Defaults | Returns / Notes |
+| :--- | :--- | :--- |
+| `audio.play` | `(src, ...)` | `bool` — routes `.lpsq` to `play_music`, otherwise `play_sfx` |
+| `audio.play_sfx` | `(name, [freq = nil], [vol = 1.0], [pan = 0.0], [priority = 0])` | `bool` — built-ins: `"hit"`, `"crit"`, `"player_hurt"`, `"spark"`, `"potion"` |
+| `audio.play_note` | `(channel, patch_name, note_str, [duration = 0.2], [vol = 1.0], [pan = 0.0])` | none — `note_str` e.g. `"C-4"`, `"A#3"` |
+| `audio.play_music` | `(path, [loop = true])` | `bool` — loads `.lpsq` from cartridge virtual files or VFS |
+| `audio.stop_music` / `pause_music` / `resume_music` / `is_music_playing` | `()` | `is_music_playing() -> bool` |
+| `audio.push_pcm` | `(bytes, [fmt = "u8"])` | `bool` — binary-safe; `"i16"` → 11 kHz stereo `i16 LE`, else 11 kHz stereo `u8` |
+| `audio.clear_pcm` / `pcm_buffered` / `is_pcm_active` | `()` | `pcm_buffered() -> int` (frames), `is_pcm_active() -> bool` |
+| `audio.set_master_volume` / `get_master_volume` | `(vol)` / `() -> number` | Also `music`, `sfx`, `pcm` getter/setter pairs |
+| `audio.set_muted` / `is_muted` | `(muted)` / `() -> bool` | Master mute toggle |
+
+### 4.5 `fs` — Virtual Filesystem
+
+Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `FsRead`/`FsWrite` and storage quotas.
+
+| Function | Signature & Defaults | Returns |
+| :--- | :--- | :--- |
+| `fs.read` | `(path)` | `bytes: string` or `(nil, err)` |
+| `fs.write` / `fs.append` | `(path, [data = ""])` | `true` or `(nil, err)` |
+| `fs.delete` | `(path)` | `true` or `(nil, err)` (files only) |
+| `fs.exists` | `(path)` | `bool` |
+| `fs.list` | `(path)` | `{ { name, is_dir, size }, ... }` or `(nil, err)` |
+| `fs.mkdir` | `(path, [parents = false])` | `true` or `(nil, err)` |
+| `fs.rmdir` | `(path, [recursive = false])` | `true` or `(nil, err)` |
+| `fs.copy` | `(src, dst)` | `true` or `(nil, err)` (recursive for dirs) |
+| `fs.move` / `fs.rename` | `(src, dst)` | `true` or `(nil, err)` (fast atomic rename on same host mount) |
+| `fs.stat` | `(path)` | `{ size, is_dir, readonly }` or `(nil, err)` |
+| `fs.mounts` | `()` | `string[]` (e.g., `{"ram", "rom", "sys", "user"}`) |
+
+### 4.6 `sys` — System, Memory, Packaging & Clipboard
+
+| Function | Signature & Defaults | Returns / Notes |
+| :--- | :--- | :--- |
+| `sys.version` / `arch` / `platform` | `()` | `"1.0.0"` / `"at32-vm"` / `"olympus"` |
+| `sys.uptime` / `tick` / `client_id` | `()` | `sim_time_ms: number` / `tick: int` / `client_id: int` |
+| `sys.time` | `()` | `epoch_secs: number, { year, month, day, hour, min, sec }` (UTC) |
+| `sys.exit` / `sys.reboot` | `([code = 0])` / `()` | `reboot` requires `Capability::ProcessSpawn` |
+| `sys.cycles_remaining` / `vdp_cycles_remaining` / `scp_cycles_remaining` | `()` | `int` — remaining cycles in active CPU (`36 MHz`), VDP (`24 MHz`), or SCP (`15 MHz`) budget |
+| `sys.cycle_info` | `()` | Legacy keys `{ cpu_remaining, cpu_cap, cpu_total, vdp_remaining, vdp_cap, vdp_total, scp_remaining, scp_cap, scp_total }` plus `in_render`, `hook_step`, `virtual_time_ms`, per-domain `*_accrued`/`*_consumed`/`*_carryover`/`*_peak`/`*_avg`/`*_exhaustions`, and `render_{cpu,vdp,scp}_{remaining,cap,total}` |
+| `sys.memory_used` / `memory_limit` / `gc` | `()` | `int` (`gc` runs full collection and returns new `memory_used`) |
+| `sys.memory_info` | `()` | Legacy `{ heap_used, heap_peak, heap_limit, sysram_total, sysram_app_total, sysram_used }` plus `{ kernel_{total,used,free,peak,allocations,largest_block,fragmentation,pressure}, app_ram_{total,used,free,peak,allocations,largest_block,fragmentation,pressure}, vm_heap_{used,peak,limit}, vram_{total,used,free,peak,host_backing}, bios_rom_{total,mapped}, rom_access_violations }` |
+| `sys.memory_detail` | `()` | Detailed breakdown table: `{ kernel = { ..., categories }, app_ram = { ... }, vm_heaps = { ... }, vram = { ..., categories }, rom = { ... }, processes = { ... }, alerts = { { domain, level, message }, ... } }` |
+| `sys.unpack_sapp` / `sys.unpack_slib` | `(vfs_path, [section_name])` | `data: string` or `(nil, err)` (default: declared `entry` or `"/main.lua"`; supports `LUAB`) |
+| `sys.pack_sapp` | `(src_path, [out_path], [opts])` | `(true, { path, bytes, sections, entry, title, id, kind, profile, scx_policy, scx_modules, scx_functions, scx_eligible, scx_fallback, scx_report })` or `(nil, err)` (`opts`: `{ id, title, author, version, entry, kind = "app"\|"lib"\|"cart", profile = "debug"\|"release"\|"hybrid", scx_policy = "auto"\|"off"\|"strict" }`; reads `package.toml` or imports `manifest.lua`) |
+| `sys.sapp_info` | `(path)` | `{ id, title, author, version, entry, description, has_icon, has_signature }` or `(nil, err)` |
+| `sys.package_info` | `(vfs_path)` | `{ kind, format_version, id, title, author, version, description, entry, build_profile, script_format, lua_version, bytecode_abi, section_count, total_bytes, stored_bytes, decompressed_bytes, requested_permissions, host_dependencies, has_signature, ... }` or `(nil, err)` |
+| `sys.package_sections` | `(vfs_path)` | Array of `{ path, type, compression, stored_size, decompressed_size, sha256, flags }` or `(nil, err)` |
+| `sys.package_read` | `(vfs_path, section_path)` | Verified decompressed `bytes: string` or `(nil, err)` |
+| `sys.package_extract` | `(vfs_path, dest_dir, [opts])` | `(true, { extracted, skipped, package_toml_written, bytes_written })` or `(nil, err)` (`opts`: `{ conflict = "error"\|"overwrite"\|"skip", section = path, write_package_toml = bool }`; enforces VFS quotas & containment) |
+| `sys.package_verify` | `(vfs_path, [opts])` | `{ kind, id, integrity_ok, integrity_error, signature_status, trust_status, content_hash_ok, game_id_matches, sections_verified, sections_failed }` (`opts`: `{ trust_file, trusted_keys }`) |
+| `sys.disassemble_luab` | `(vfs_path \| bytes)` | Readable Lua 5.4 VM opcode listing or `(nil, err)` |
+| `sys.decompile_luab` | `(vfs_path \| bytes)` | Best-effort **lossy** Lua source reconstruction (`-- NOTE: Best-effort LOSSY...`) or `(nil, err)` |
+| `sys.get_clipboard` / `set_clipboard` | `()` / `(text)` | `string` / `bool` |
+
+### 4.7 `term`, `proc`, `ipc`, `net`, `git`
+
+- **`term`:** `write(s)`, `print(s)`, `clear()`, `clear_line()`, `set_cursor(col, row)`, `get_cursor() -> col, row`, `get_size() -> cols, rows`, `set_cursor_visible(bool)`, `set_color(fg, bg)`, `set_prompt(s)`, `get_prompt() -> s`, `print_prompt()`, `set_cwd(s)`, `get_cwd() -> s`, `set_mode("80x25"|"standard"|"90x27"|"workstation") -> bool`, `read_line() -> string|nil`, `has_input() -> bool`, `render()`, `set_visible(bool)`, `is_visible() -> bool`.
+- **`proc`:**
+  - `proc.self() -> { id, client_id, state, mem_used, mem_peak, mem_limit, guest_sysram_used, guest_sysram_peak, guest_sysram_limit, cycles_total, vdp_cycles_total, scp_cycles_total, budget_exhaustions, ticks }`
+  - `proc.list() -> { { id, name, client_id, state, mem_used, mem_peak, mem_limit, guest_sysram_used, guest_sysram_peak, guest_sysram_limit, storage_used, storage_limit, cycles_total, cycles_last_tick, vdp_cycles_total, vdp_cycles_last_tick, scp_cycles_total, scp_cycles_last_tick, budget_exhaustions, ticks, crash_count, background, is_system }, ... }`
+  - `proc.spawn(path, [opts]) -> app_id | (nil, err)` — requires `ProcessSpawn`; `opts`: `{ id, name, mem_limit, storage_limit, cycle_quota, restart_on_crash, background, capabilities }`. Capability tokens: `"FsRead"`/`"fs_read"`, `"FsWrite"`/`"fs_write"`, `"NetConnect"`/`"net_connect"`, `"NetListen"`/`"net_listen"`, `"AudioDirect"`/`"audio"`, `"GfxDirect"`/`"gfx"`, `"RawHardware"`/`"raw"`, `"ProcessSpawn"`/`"proc"`.
+  - `proc.suspend(app_id)`, `proc.resume(app_id)`, `proc.terminate(app_id, [exit_code = 0])`, `proc.restart(app_id)` → `true | (nil, err)`.
+- **`ipc`:**
+  - `ipc.send(target_app_id, topic, [payload = ""]) -> msg_id | (nil, err)`
+  - `ipc.recv() -> { id, from, from_client, topic, payload, timestamp } | nil`
+  - `ipc.pending() -> int`
+- **`net`:**
+  - `net.resolve(host) -> ip_list | (nil, err)`
+  - `net.http_get(url, [timeout_ms = 10000], [headers]) -> req_id | (nil, err)`
+  - `net.http_post(url, [body = ""], [timeout_ms = 10000], [headers]) -> req_id | (nil, err)`
+  - `net.poll(req_id) -> status, [resp_or_err]` — `status`: `"pending"`, `"completed"` (`resp = { status, status_text, url, body, headers }`), `"failed"`, `"timed_out"`, `"cancelled"`.
+  - `net.cancel(req_id) -> true | (nil, err)`
+  - `net.udp_bind([addr = "0.0.0.0:0"]) -> sock_id | (nil, err)`, `net.udp_send(sock_id, target, [data]) -> bytes | (nil, err)`, `net.udp_recv(sock_id) -> (data, sender) | nil`, `net.udp_close(sock_id) -> true | nil | (nil, err)`
+  - `net.transcode(bytes, [charset]) -> utf8_string`
+- **`git`:**
+  - `git.is_available() -> bool, version_or_err` *(purely informational; never triggers an install prompt)*
+  - `git.exec(cwd, [args], [stdin]) -> ok, stdout, stderr, exit_code, [err_code]` (`args`: string or `string[]`; returns `err_code == "dependency_missing"` when Git is absent without blocking)
+  - `git.spawn(cwd, [args], [stdin]) -> job_id | (nil, err, [err_code])` *(queues an async Git dependency request if missing)*
+  - `git.poll(job_id) -> status ("awaiting_approval"|"installing_dependency"|"waiting_for_dependency"|"running"|"completed"|"declined"|"cancelled"|"failed"), stdout_chunk, stderr_chunk, progress_str|nil, exit_code|nil`
+  - `git.cancel(job_id) -> bool`
+- **`host_tools` (`at32.host_tools`):**
+  - `host_tools.has(tool_name) -> (available: bool, version|nil, source|nil)` *(purely informational)*
+  - `host_tools.list() -> { { tool, display_name, available, version?, source? }, ... }`
+  - `host_tools.request(tool_name, [reason]) -> req_id | (nil, err)` *(deduplicated; does not install without consent; cartridges may also declare `FLAG_REQUIRES_FFMPEG`/`FLAG_REQUIRES_FFPROBE`/`FLAG_REQUIRES_GIT` or a `/cart.deps` section)*
+  - `host_tools.poll(req_id) -> status ("awaiting_approval"|"declined"|"installing"|"verifying"|"ready"|"failed"|"cancelled"), detail|nil, version|nil` *(0 native cycles while waiting)*
+  - `host_tools.cancel(req_id) -> bool`
+  - Root Olympus OS (`client_id == 1` with mounted OS VFS) only: `host_tools.pending_approvals()`, `host_tools.approve(req_id)`, `host_tools.decline(req_id)`.
+
+### 4.8 `world` (`map`), `entity` (`scp`), `memory`, `media`, `dbg`
+
+- **`world` / `map` (Per-App Euclid SCP Coprocessor):**
+  - `set_focus(wx, wy, [radius = 2])`, `is_resident(cx, cy) -> bool`, `get_stage(cx, cy) -> string`, `get_resident_count() -> int`, `get_tile(wx, wy, [layer = 0]) -> int | nil`, `set_tile(wx, wy, tile, [layer = 0]) -> bool`, `is_solid(wx, wy) -> bool`, `get_height(wx, wy) -> int`, `set_camera(x, y)`, `get_camera() -> x, y`.
+- **`entity` / `scp`:**
+  - Handles are tables `{ id, gen, packed }` (`packed = (id << 16) | gen`); functions accept either the table or the packed integer.
+  - `spawn(kind, x, y, [is_ai = false], [persistent = false]) -> handle | (nil, err)`, `despawn(h) -> bool`, `is_valid(h) -> bool`, `get_pos(h) -> (x, y) | nil`, `set_pos(h, x, y) -> bool`, `get_kind(h) -> int | nil`, `count() -> total, ai`, `find_in_radius(x, y, r) -> handle[]`, `find_in_rect(min_x, min_y, max_x, max_y) -> handle[]`.
+- **`memory` (Application Working SysRAM `0x0020_0000..0x01FF_FFFF`):**
+  - `read_u8/16/32(addr) -> int | (nil, err)`, `write_u8/16/32(addr, val) -> true | (false, err)`
+  - `read_block(addr, len) -> bytes | (nil, err)`, `write_block(addr, data) -> true | (false, err)`, `copy(src, dst, len) -> true | (false, err)`
+  - `allocate(size) -> (handle, addr) | (nil, nil, err)`, `free(handle) -> true | (false, err)`, `get_info(handle) -> (addr, size, is_active) | nil`
+- **`media` (Olympus OS Unified Video/Audio/Music Engine):**
+  - `open(path) -> status | (nil, err, [err_code])` *(native `.svid`, `.wav`, and `.lpsq` never require FFmpeg; FFmpeg-backed formats/streams return `"dependency_missing"` as 3rd return value when missing)*, `play(path) -> bool`, `pause(path) -> bool`, `stop(path) -> bool`, `close(path)`, `seek(path, ms) -> bool`, `set_loop(path, bool)`, `status(path) -> status | nil`, `render(path, x, y, w, h, [plane = 2], [push_audio = true]) -> status | nil`
+  - Status table fields: `{ kind ("video"|"audio"|"music"), format, width, height, fps, total_frames, frame_idx, audio_rate, duration_ms, position_ms, playing, paused, loop, eof, bars (int[16] 0..100) }`.
+  - `convert(src, dst, [opts]) -> ok, msg_or_err, [err_code]`, `start_convert(src, dst, [opts]) -> job_id | (nil, err, [err_code])`, `poll_convert(job_id) -> { done, ok, progress, message, output_path, bytes } | nil`, `has_ffmpeg() -> bool` *(informational check)*.
+  - Convert `opts`: `{ width (16..720, def 240), height (16..432, def 135), fps (1..60, def 20), rate (11025|22050, def 22050), dither (def true), tps (1..240, def 60), audio_format ("ima_adpcm"|"ogg"|"vorbis"|"i16"|"pcm"|"u8", def "ima_adpcm") }`.
+- **`dbg` (Gated Coroutine Debugger):**
+  - `attach(co, [source_filter = ""]) -> true | (false, err)`, `detach() -> true`, `set_breakpoints(lines_tbl) -> bool`, `set_mode("continue"|"step_into"|"step_over"|"step_out"|"pause") -> bool`, `status() -> { enabled, paused_line, paused_source, call_depth }`, `stack(co) -> { { level, name, what, source, line }, ... }` (up to 16), `locals(co, [level = 0]) -> { { name, value, type }, ... }` (up to 32), `upvalues(co, [level = 0]) -> { { name, value, type }, ... }` (up to 32).
+
+### 4.9 Embedded ROM Libraries (`std.lua` & `ui.lua`)
+
+Preloaded automatically in Olympus OS mode:
+- **Helpers (`std.lua`):** `SCOS = { version = "1.0", rom = true, arch = "at32-vm" }`, `string.split(str, [delim = "%s"])`, `string.trim(s)`.
+- **`task`:** `task.spawn(fn, [name]) -> id`, `task.yield()`, `task.sleep(ms)`, `task.kill(id)`, `task.kill_user_tasks() -> killed_count`, `task.count() -> int`, `task.list() -> { { id, name, state }, ... }`, `task.tick()`.
+- **`hotkeys`:** `hotkeys.register(item_or_list)` (`{ key = "...", desc = "..." }`), `hotkeys.clear()`, `hotkeys.list()` (returns 7 immutable system hotkeys + app hotkeys).
+- **`app` & `require`:**
+  - `app.launch(path, [opts]) -> bool, [err_or_app_id]` — if `opts.isolated` is truthy, spawns an isolated VM via `proc.spawn`; otherwise runs cooperatively inside `task.spawn` (if the entry chunk returns a table with `.tick`, polls `ret.tick()` each frame until `ret.running == false` and invokes `ret.on_close()`).
+  - `app.current_sapp() -> path | nil`, `app.set_active_dir(dir)`, `app.read_asset(section_path) -> data | (nil, err)`.
+  - **`require(mod_name)` Exact Search Order:**
+    1. Active `.sapp` bundle: `/<mod/path>.lua`, then `/lib/<mod/path>.lua`
+    2. Active loose script directory: `<dir><mod/path>.lua`, then `<dir>lib/<mod/path>.lua`
+    3. Global module cache (`loaded_modules[mod_name]`)
+    4. Library roots (`.lua` flat/slashed, then `<mod>.slib` entry): `user://lib/`, `sys://lib/`, `rom://lib/`
+    5. Multi-module `.slib` submodule lookup when `mod_name` is `<pkg>.<sub>`: checks `<mount>lib/<pkg>.slib` for `/<sub/path>.luab`, `/<sub/path>.lua`, `/<sub/path>/init.luab`, then `/<sub/path>/init.lua` across `user://`, `sys://`, and `rom://` (auto-detecting `\27Lua` bytecode vs. source).
+- **`ui` (`rom://lib/ui.lua`):**
+  - Core: `ui.create_window(opts)`, `ui.remove_window(id)`, `ui.focus_window(id)`, `ui.has_window(id)`, `ui.list_windows()` (each entry: `{ id, title, visible, minimized, maximized, fullscreen, active, workspace, sticky, w, h, perf_cyc, perf_mem_kb, win }`), `ui.sample_system_metrics([force])` (`{ cpu_pct, cpu_avg_cyc, vdp_pct, vdp_avg_cyc, scp_pct, scp_avg_cyc, mem_pct, mem_used_kb, mem_limit_kb, heap_peak_kb, proc_count, task_count, win_count }` using delta/EMA smoothing on cycle loads and instantaneous live `sys.memory_info()` + child process memory), `ui.mark_dirty()`, `ui.mark_canvas_dirty()`, `ui.alert(title, msg, [type="info"|"warning"|"danger"])`, `ui.confirm(opts)` (`{ title, requester, tool_name, reason, rows, confirm_label, cancel_label, on_approve, on_decline }`), `ui.dismiss_confirm(choice)`, `ui.show_context_menu(x, y, items)`, `ui.set_cursor(kind)` (`arrow|hand|ibeam|move|resize_nwse|wait`), `ui.set_game_mode(enable, [win])`, `ui.set_font(mode, persist)` / `ui.get_font_mode()`, `ui.switch_workspace(1..4)`, `ui.get_clipboard()` / `ui.set_clipboard(text)`.
+  - **`ui.create_window(opts)` Options:** `title`, `x` (`60`), `y` (`60`), `w` (`320`), `h` (`200`), `min_w` (`160`), `min_h` (`100`), `closable` (`true`), `resizable` (`true`), `workspace`, `sticky`, `frameless`, `skip_taskbar`, `close_on_blur`, `game_mode`, `live_canvas` (`false`; opt-in for periodic 15 Hz `on_draw` polling without `on_60hz_frame`).
+  - **Window Callbacks:** `on_draw(win, cx, cy, cw, ch)`, `on_60hz_frame(win)`, `on_background_tick(win)`, `on_resize(win, nw, nh)`, `on_click(win, lx, ly)`, `on_mouse_down(win, lx, ly, "left")`, `on_mouse_move(win, lx, ly, captured)`, `on_mouse_up(win, lx, ly, "left")`, `on_hover(win, lx, ly) -> cursor?`, `on_scroll(win, wx, wy, lx, ly)`, `on_right_click(win, lx, ly, px, py)`, `on_key(win, key, is_special)`, `on_close(win)`, `on_exit_fullscreen(win)`.
+  - **Window Methods & Widgets:** `win:client_rect()`, `win:fit_rect(sw, sh, mode)`, `win:apply_layout()`, `win:set_fullscreen(bool)`, `win:toggle_fullscreen()`, `win:snap("left"|"right"|"max")`, `win:maximize()`, `win:resize(nw, nh)`, `win:close()` *(invokes `on_close`, clears window/cache state, and runs `sys.gc()` on non-frameless windows)*, `win:add_button(label, x, y, w, h, on_click)` *(note: `on_click` receives `win`)*, `win:add_label(text, x, y, col, max_w)`, `win:add_text_input(text, x, y, w, h, on_change, on_submit)`, `win:add_scroll_text(text, x, y, w, h, col)`, `win:add_panel(x, y, w, h, border, bg)`, `win:add_scrollbar(opts)`.
+
+---
+
+## 5. Development Guide & Verified Implementation Examples
+
+All examples below are verified end-to-end by automated integration tests in [manual_examples_verification.rs](../crates/at32-core/tests/manual_examples_verification.rs).
+
+### 5.1 Example: 2D Game App Loop with Interpolated Motion & Audio (`.sapp`)
+
+Save as `/main.lua` inside a `.sapp` game package (`is_game = true`; top-level code runs once on launch; `at32_tick` runs at `60 Hz`; `at32_render` runs at `60 Hz+` with interpolation factor `alpha`):
+
+```lua
+local px, py = 120, 72
+local prev_x, prev_y = px, py
+
+-- Top-level initialization runs once when the game launches
+vdp.clear_plane1(40)
+
+function at32_tick(_dt, _tick)
+    prev_x, prev_y = px, py
+    local spd = 2
+    if input.button_down("LEFT")  then px = px - spd end
+    if input.button_down("RIGHT") then px = px + spd end
+    if input.button_down("UP")    then py = py - spd end
+    if input.button_down("DOWN")  then py = py + spd end
+
+    if input.button_pressed("A") then
+        audio.play_sfx("spark", 880, 0.6, 0.0)
+    end
+end
+
+function at32_render(alpha)
+    local rx = prev_x + (px - prev_x) * alpha
+    local ry = prev_y + (py - prev_y) * alpha
+    vdp.clear_plane1(40)
+    vdp.fill_rect(math.floor(rx) - 4, math.floor(ry) - 4, 8, 8, 23, 1)
+    vdp.clear_rect(0, 0, 720, 24, 3)
+    vdp.draw_text("POS: " .. math.floor(rx) .. "," .. math.floor(ry), 8, 8, 1, 47, 3)
+end
+```
+
+### 5.2 Example: True 3D Textured Scene with Hardware Z-Buffer & Depth Fog (Olympus OS)
+
+Because `vdp.load_texture(path)` loads images from VFS (`rom://`, `user://`, `ram://`), textured 3D scenes load textures when granted `FsRead` capability in **Olympus OS** (save as `user://cube3d.lua` and launch from the shell with `run user://cube3d.lua`, or pack into a `.sapp`; note `_G.at32_tick` / `_G.at32_render` are assigned on `_G` when launching standalone scripts via `run`). Flat/band-shaded `vdp.draw_tri` and `vdp.draw_line_z` with `vdp.project_verts` work with zero VFS reads.
+
+```lua
+local tex_id = assert(vdp.load_texture("rom://icons/apollo.simg"))
+local angle = 0
+
+-- Unit cube vertices (8 corners, right-handed Y-up)
+local CUBE_VERTS = {
+    -1,-1,-1,  1,-1,-1,  1, 1,-1, -1, 1,-1,
+    -1,-1, 1,  1,-1, 1,  1, 1, 1, -1, 1, 1,
+}
+-- Screen-space CCW faces (front-facing when cull_ccw = true)
+local FACES = {
+    { 1, 2, 3, 4, 6 }, -- Front  (shade band 6)
+    { 6, 5, 8, 7, 4 }, -- Back   (shade band 4)
+    { 5, 1, 4, 8, 5 }, -- Left   (shade band 5)
+    { 2, 6, 7, 3, 5 }, -- Right  (shade band 5)
+    { 4, 3, 7, 8, 7 }, -- Top    (shade band 7)
+    { 5, 6, 2, 1, 3 }, -- Bottom (shade band 3)
+}
+
+vdp.set_depth_fog(6.0, 20.0)
+term.set_visible(false)
+
+_G.at32_tick = function(_dt, _tick)
+    angle = angle + 0.04
+end
+
+_G.at32_render = function(_alpha)
+    vdp.clear_plane1(88)
+    vdp.clear_zbuffer(1)
+    vdp.set_ztest(true, 1)
+
+    local c, s = math.cos(angle), math.sin(angle)
+    local mat4 = {
+        c, 0,  s, 0,
+        0, 1,  0, 0,
+       -s, 0,  c, 4.5,
+        0, 0,  0, 1,
+    }
+    local proj = vdp.project_verts(mat4, CUBE_VERTS, 120, 72, 140, 0.5)
+
+    for _, f in ipairs(FACES) do
+        local i0, i1, i2, i3, band = (f[1]-1)*3, (f[2]-1)*3, (f[3]-1)*3, (f[4]-1)*3, f[5]
+        local z0, z1, z2, z3 = proj[i0+3], proj[i1+3], proj[i2+3], proj[i3+3]
+        if z0 > 0.5 and z1 > 0.5 and z2 > 0.5 and z3 > 0.5 then
+            vdp.draw_quad_tex(
+                proj[i0+1], proj[i0+2], z0,
+                proj[i1+1], proj[i1+2], z1,
+                proj[i2+1], proj[i2+2], z2,
+                proj[i3+1], proj[i3+2], z3,
+                tex_id, band, 1, 15, false, true
+            )
+        end
+    end
+end
+```
+
+### 5.3 Example: Olympus Desktop App (`.sapp`) with `ui.create_window`
+
+Directory layout (`user://my_app/`):
+
+- `manifest.lua`:
+  ```lua
+  return {
+      id = "user.hello_app",
+      title = "Hello App",
+      author = "Developer",
+      version = "1.0.0",
+      entry = "/main.lua",
+  }
+  ```
+- `main.lua`:
+  ```lua
+  local ui = require("ui")
+  local count = 0
+
+  local win = ui.create_window({
+      title = "Counter",
+      x = 120, y = 80, w = 240, h = 120,
+  })
+  win:add_button("Increment", 16, 44, 100, 22, function()
+      count = count + 1
+      ui.mark_dirty()
+  end)
+  win.on_draw = function(_w, cx, cy, _cw, _ch)
+      vdp.draw_text("Count: " .. tostring(count), cx + 16, cy + 16, 1, 47, 2)
+  end
+  ```
+
+Package and launch in Hephaestus Terminal (Olympus Desktop):
+```sh
+pack user://my_app user://apps/hello.sapp
+run user://apps/hello.sapp
+```
+
+### 5.4 Example: Async HTTP Request with Cooperative `task` Coroutine
+
+Runs in Olympus OS mode (shell or desktop app). Note that the HTTP response status code field is **`resp.status`** (along with `resp.status_text`, `resp.url`, `resp.body`, and `resp.headers`):
+
+```lua
+task.spawn(function()
+    local req_id, err = net.http_get("https://example.com", 5000)
+    if not req_id then print("HTTP ERR: " .. tostring(err)); return end
+    while true do
+        local st, resp = net.poll(req_id)
+        if st == "completed" then
+            print("Status: " .. tostring(resp.status) .. " | Bytes: " .. #(resp.body or ""))
+            break
+        elseif st ~= "pending" then
+            print("Request failed: " .. tostring(st))
+            break
+        end
+        task.sleep(50)
+    end
+end, "http_demo")
+```
+
+### 5.5 Example: VFS Persistent Save / Load (`fs.*` & `user://`)
+
+Runs inside any **`.sapp` process** granted `FsRead` / `FsWrite`, persisting files cleanly inside `user://`:
+
+```lua
+local ok, err = fs.write("user://save_slot0.dat", "level=3;score=12500")
+assert(ok == true, "Save failed: " .. tostring(err))
+
+local data, read_err = fs.read("user://save_slot0.dat")
+assert(data == "level=3;score=12500", "Load mismatch: " .. tostring(read_err))
+
+assert(fs.exists("user://save_slot0.dat") == true)
+assert(fs.delete("user://save_slot0.dat") == true)
+```
+
+### 5.6 Example: Isolated Background Process & IPC Messaging (`proc.*` / `ipc.*`)
+
+Runs in **Olympus OS Mode**. Spawns an isolated Lua VM worker (`user://worker.lua`) and exchanges messages by normalized app ID:
+
+- `user://worker.lua`:
+  ```lua
+  function at32_tick(_dt, _tick)
+      local msg = ipc.recv()
+      if msg and msg.topic == "ping" then
+          ipc.send(msg.from, "pong", "ack:" .. msg.payload)
+          sys.exit(0)
+      end
+  end
+  ```
+- Caller (shell or desktop app):
+  ```lua
+  local app_id, err = proc.spawn("user://worker.lua", {
+      id = "demo.worker",
+      background = true,
+      capabilities = { "FsRead" },
+  })
+  assert(app_id, err)
+  ipc.send(app_id, "ping", "hello")
+  -- On a subsequent tick, ipc.recv() returns:
+  -- { from = "demo.worker", topic = "pong", payload = "ack:hello", ... }
+  ```
+
+### 5.7 Building, Packaging & Testing (Windows MSVC & `scpkg` Toolchain)
+
+Run from **Developer PowerShell for VS 2022** (or initialize `vcvars64.bat` so `cl.exe` is on `PATH` for `zstd-sys` and `at32-lua-sys`'s embedded Lua 5.4.6 C build):
+
+```powershell
+# 1. Rebuild embedded ROM .sapp / .slib packages (Release LUAB + SCX by default; --debug, --hybrid, --scx auto|off|strict available)
+cargo run -p at32-scx-compiler --bin make_rom_apps
+
+# 2. Package, inspect, verify, and extract via the unified scpkg CLI
+cargo run -p at32-package --bin scpkg -- pack --project ./my_game --out mygame.sapp --profile release
+cargo run -p at32-package --bin scpkg -- pack-sapp ./my_app my_app.sapp --profile hybrid
+cargo run -p at32-package --bin scpkg -- pack-slib ./my_lib my_lib.slib
+cargo run -p at32-package --bin scpkg -- inspect my_app.sapp
+cargo run -p at32-package --bin scpkg -- verify my_app.sapp
+cargo run -p at32-package --bin scpkg -- extract my_app.sapp ./extracted_proj
+
+# 3. Build & run the AT-32 host binary (run from repo root so user:// resolves to ./user)
+cargo build --release --bin at32
+.\target\release\at32.exe                 # Boots shell-first Olympus OS (rom://bin/sh.lua)
+.\target\release\at32.exe mygame.sapp     # Boots Olympus OS and launches mygame.sapp foreground
+.\target\release\at32.exe --gpu --monitor # GPU compositor + System Monitor overlay
+
+# 4. Run test suites (including SCX compiler/runtime, package, bytecode, virtual budget & manual verification suites)
+cargo test -p at32-lua-sys -p at32-scx -p at32-scx-runtime -p at32-scx-compiler -p at32-package -p at32-vdp
+cargo test -p at32-script
+cargo test -p at32-core --test package_runtime_conformance --test manual_examples_verification --test boot_sapp_package --test process_model_phase1 --test os_shell_and_hotkeys_verification --test virtual_budget_conformance
+```

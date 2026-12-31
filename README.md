@@ -14,6 +14,8 @@ packages/
 assets/
 └── icons/               # Package preview icons (.simg)
     └── pong.simg
+docs/
+└── AT32_MANUAL.md       # Atlas Systems AT-32 / Olympus OS manual
 scripts/
 └── validate_catalog.py  # Validates metadata, checksums, sizes, and signatures
 ```
