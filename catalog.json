@@ -1,5 +1,27 @@
 {
   "version": 1,
   "os_channel": "stable",
-  "packages": []
+  "packages": [
+    {
+      "id": "system.pong",
+      "name": "Pulsar Pong",
+      "type": "game",
+      "version": "1.0.0",
+      "author": "AT-32 System Team",
+      "category": "Games",
+      "tags": ["arcade", "retro", "pong"],
+      "featured": true,
+      "description": "Classic arcade paddle game moved out of the base AT-32 ROM into the official Emporium repository.",
+      "artifact": "https://raw.githubusercontent.com/Edwigeon/Olympus-OS/main/packages/apps/pong.sapp",
+      "sha256": "dbcc66692ab632ff5140e030c7e25a7eab30dd001570cc5d447ce30f2d4502c3",
+      "size": 22864,
+      "icon": "https://raw.githubusercontent.com/Edwigeon/Olympus-OS/main/assets/icons/pong.simg",
+      "minimum_os_version": "1.0.0",
+      "permissions": [],
+      "dependencies": [],
+      "downloads": 0,
+      "added_at": "2026-12-30",
+      "updated_at": "2026-12-30"
+    }
+  ]
 }
