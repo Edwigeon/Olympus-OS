@@ -52,6 +52,7 @@
    - [5.10 Guide: Bare-Shell Game Mode & Direct-from-Shell UI Apps](#510-guide-bare-shell-game-mode--direct-from-shell-ui-apps)
    - [5.11 Guide: Intent Routing, Capabilities & Crash Capsules (`ui.intents`, `ui.perms`, `crash.*`)](#511-guide-intent-routing-capabilities--crash-capsules-uiintents-uiperms-crash)
    - [5.12 Guide: Publishing to Emporium & Ed25519 Release Signing](#512-guide-publishing-to-emporium--ed25519-release-signing)
+   - [5.13 Guide: Syrinx APU Sound Design, OS/UI Chimes & `audio_kit.slib`](#513-guide-syrinx-apu-sound-design-osui-chimes--audio_kitslib)
 6. [Appendix: Recent Olympus OS Subsystems & APIs](#appendix-recent-olympus-os-subsystems--apis)
 
 ---
@@ -607,7 +608,7 @@ One shared container engine (`Package` / `PackageBuilder`) backs both package ki
 | **Storage Kit** | `rom://lib/store.slib` | `system.lib.store` | `store.vfs` |
 | **2D Game Toolkit** | `rom://lib/game2d.slib` | `system.lib.game2d` | `game2d.{vec2, geom, collision, camera, random (aliases random.slib), noise, particles, pathfinding, scene}` |
 | **3D Game Toolkit** | `rom://lib/game3d.slib` | `system.lib.game3d` | `game3d.{vec3, mat4, quat, camera, mesh, lighting, render, collision}` (over `vdp.project_verts` & `draw_tri*`) |
-| **Audio Kit** | `rom://lib/audio_kit.slib` | `system.lib.audio_kit` | `audio_kit.sfx` (throttled SFX & bus volume helpers over Syrinx APU) |
+| **Audio Kit** | `rom://lib/audio_kit.slib` | `system.lib.audio_kit` | `audio_kit.{sfx, chimes}` (throttled SFX, OS/UI chimes, chords/arpeggios & bus volume helpers over Syrinx APU) |
 | **Emporium Library** | `rom://lib/emporium.slib` | `system.lib.emporium` | `emporium.{repository, catalogue, registry, verify, download, install, deps, update, trust}` (atomic installs/rollbacks & Ed25519 trust) |
 
 - **System App & Library Source Layout:** Built-in `.sapp` sources live under `crates/at32-fs/assets/rom/apps_src/` (including modular `desktop/{launcher,icons,menus}.lua` and `apollo/*.lua`), shell modules live under `rom/bin/sh.lua` + `rom/bin/sh/*.lua`, and shared library sources live under `crates/at32-fs/assets/slibs/`. Optional games such as **Pulsar Pong** (`system.pong`) are distributed via the official **Emporium** repository (`Edwigeon/Olympus-OS`).
@@ -751,7 +752,7 @@ Volume setters accept `0.0..1.0` **or** `0..100` (values `> 1.0` are automatical
 | Function | Signature & Defaults | Returns / Notes |
 | :--- | :--- | :--- |
 | `audio.play` | `(src, ...)` | `bool` — routes `.lpsq` to `play_music`, otherwise `play_sfx` |
-| `audio.play_sfx` | `(name, [freq = nil], [vol = 1.0], [pan = 0.0], [priority = 0])` | `bool` — built-ins: `"hit"`, `"crit"`, `"player_hurt"`, `"spark"`, `"potion"` |
+| `audio.play_sfx` | `(name, [freq = nil], [vol = 1.0], [pan = 0.0], [priority = 0])` | `bool` — built-ins: **UI/OS:** `"ui_click"`, `"ui_tick"`, `"ui_open"`, `"ui_close"`, `"ui_confirm"`, `"ui_notify"`, `"ui_warn"`, `"ui_error"`; **Synth:** `"chime"`, `"lead"`, `"bass"`, `"pad"`; **Arcade/Game:** `"blip"`, `"coin"`, `"hit"`, `"crit"`, `"player_hurt"`, `"spark"`, `"potion"` |
 | `audio.play_note` | `(channel, patch_name, note_str, [duration = 0.2], [vol = 1.0], [pan = 0.0])` | none — `note_str` e.g. `"C-4"`, `"A#3"` |
 | `audio.play_music` | `(path, [loop = true])` | `bool` — loads `.lpsq` from `.sapp` package sections or VFS |
 | `audio.stop_music` / `pause_music` / `resume_music` / `is_music_playing` | `()` | `is_music_playing() -> bool` |
@@ -888,7 +889,7 @@ All examples below are verified end-to-end by automated integration tests in [ma
 
 ### 5.1 Example: 2D Game App Loop with Interpolated Motion & Audio (`.sapp`)
 
-Save as `/main.lua` inside a `.sapp` game package (`is_game = true`; top-level code runs once on launch; `at32_tick` runs at `60 Hz`; `at32_render` runs at `60 Hz+` with interpolation factor `alpha`):
+Save as `/main.lua` inside a `.sapp` game package (`is_game = true` in `package.toml`; top-level code runs once on launch; `at32_tick` runs at `60 Hz`; `at32_render` runs at `60 Hz+` with interpolation factor `alpha`). Launching a game `.sapp` automatically enters **Bare-Shell Game Mode** (unloading Desktop if active and wiping shell text):
 
 ```lua
 local px, py = 120, 72
@@ -906,7 +907,9 @@ function at32_tick(_dt, _tick)
     if input.button_down("DOWN")  then py = py + spd end
 
     if input.button_pressed("A") then
-        audio.play_sfx("spark", 880, 0.6, 0.0)
+        audio.play_sfx("coin", 987.77, 0.55, 0.0)
+    elseif input.button_pressed("B") then
+        audio.play_note(4, "chime", "C5", 0.2, 0.5, 0.0)
     end
 end
 
@@ -997,6 +1000,7 @@ Directory layout (`user://my_app/`):
 - `main.lua`:
   ```lua
   local ui = require("ui")
+  local audio_kit = require("audio_kit")
   local count = 0
 
   local win = ui.create_window({
@@ -1005,17 +1009,18 @@ Directory layout (`user://my_app/`):
   })
   win:add_button("Increment", 16, 44, 100, 22, function()
       count = count + 1
+      audio_kit.chimes.click()
       ui.mark_dirty()
   end)
   win.on_draw = function(_w, cx, cy, _cw, _ch)
-      vdp.draw_text("Count: " .. tostring(count), cx + 16, cy + 16, 1, 47, 2)
+      vdp.draw_text("Count: " .. tostring(count), cx + 16, cy + 16, 1, ui.theme.text or 47, 2)
   end
   ```
 
-Package and launch in Hephaestus Terminal (Olympus Desktop):
+Package and launch from either Olympus Desktop (Hephaestus Terminal) or the bare shell (activates the Standalone UI Harness automatically):
 ```sh
-pack user://my_app user://apps/hello.sapp
-run user://apps/hello.sapp
+pack user://my_app user://Applications/hello.sapp
+run user://Applications/hello.sapp
 ```
 
 ### 5.4 Example: Async HTTP Request with Cooperative `task` Coroutine
@@ -1100,7 +1105,7 @@ cargo run -p at32-package --bin scpkg -- extract my_app.sapp ./extracted_proj
 
 # 3. Build & run the AT-32 host binary (run from repo root so user:// resolves to ./user)
 cargo build --release --bin at32
-.\target\release\at32.exe                 # Boots shell-first Olympus OS (rom://bin/sh.lua)
+.\target\release\at32.exe                 # Boots shell-first Olympus OS (sys://bin/sh.lua)
 .\target\release\at32.exe mygame.sapp     # Boots Olympus OS and launches mygame.sapp foreground
 .\target\release\at32.exe --gpu --monitor # GPU compositor + System Monitor overlay
 
@@ -1238,6 +1243,58 @@ To distribute a `.sapp` or `.slib` via an Emporium repository (such as `Edwigeon
    ```bash
    python3 scripts/validate_catalog.py
    ```
+
+### 5.13 Guide: Syrinx APU Sound Design, OS/UI Chimes & `audio_kit.slib`
+
+The **Syrinx APU** (`22,050 Hz` output) provides **8 polyphonic PSG voices** (voices `0..7` with dual-oscillator mixing, ADSR envelopes, pitch sweeps, vibrato/tremolo LFOs, saturation, and configurable bit depth) plus a **PCM streaming channel** (`audio.push_pcm`) and an **`.lpsq` music sequencer**.
+
+#### 1. Built-In Syrinx Patch Bank (19 Presets)
+| Category | Patch Names | Typical Use |
+| :--- | :--- | :--- |
+| **UI / OS Chimes** | `"ui_click"`, `"ui_tick"`, `"ui_open"`, `"ui_close"`, `"ui_confirm"`, `"ui_notify"`, `"ui_warn"`, `"ui_error"` | Tactile clicks, hover pips, window open/close, confirmations, alerts & fault tones |
+| **Melodic Synth** | `"chime"`, `"lead"`, `"bass"`, `"pad"` | `audio.play_note` melodies, basslines, chords, and OS startup/shutdown triads |
+| **Arcade / Game** | `"blip"`, `"coin"`, `"hit"`, `"crit"`, `"player_hurt"`, `"spark"`, `"potion"` | Pickups, menu blips, combat impacts, spells, and healing effects |
+
+#### 2. Using `audio_kit.chimes` for Consistent OS & UI Audio
+Instead of calling raw `audio.play_sfx("spark", ...)` everywhere, import `audio_kit` for cooldown-throttled UI chimes, chords, and non-blocking arpeggios:
+
+```lua
+local audio_kit = require("audio_kit")
+local chimes = audio_kit.chimes
+
+chimes.click()      -- crisp 14 ms button click (25 ms cooldown)
+chimes.tick()       -- soft menu / slider tick
+chimes.open()       -- rising window/dialog open chime
+chimes.close()      -- falling window/dialog close chime
+chimes.confirm()    -- warm C5 -> G5 positive tone
+chimes.notify()     -- clean E5 -> A5 bell notification
+chimes.warn()       -- amber warning tone
+chimes.error()      -- low damped fault tone
+chimes.boot()       -- non-blocking Olympus OS startup triad (C5-E5-G5-C6)
+chimes.shutdown()   -- gentle descending shutdown triad (G5-E5-C5)
+
+-- Custom chords (simultaneous on voices 4..7) & arpeggios (via task.spawn)
+chimes.play_chord("pad", { "C4", "E4", "G4", "B4" }, 0.45, 0.35)
+chimes.play_arpeggio("lead", { "A4", "C5", "E5", "A5" }, 65, 0.18, 0.4)
+```
+
+#### 3. Direct Voice Control (`audio.play_note`) & Procedural PCM (`audio.push_pcm`)
+- **Melodic notes across 8 voices:** `audio.play_note(channel, patch, note, duration, vol, pan)` lets you layer bass (`ch 0`, `"bass"`), chords (`ch 1..3`, `"pad"`), and lead (`ch 4`, `"lead"`) simultaneously with stereo panning (`-1.0..1.0`).
+- **Custom procedural waveforms via PCM:** When you need a sound outside the PSG patch bank (e.g. filtered sweep, speech blip, or custom drum), synthesize an `11,025 Hz` stereo `u8` (or `i16` LE) byte string in Lua and stream it with `audio.push_pcm(bytes, "u8")`:
+  ```lua
+  -- Synthesize a 100 ms 660 Hz sine ping at 11,025 Hz stereo u8
+  local frames = 1102
+  local buf = {}
+  for i = 0, frames - 1 do
+      local t = i / 11025
+      local env = math.max(0, 1.0 - i / frames)
+      local s = math.floor(128 + math.sin(2 * math.pi * 660 * t) * 90 * env)
+      local ch = string.char(s, s) -- stereo L+R
+      buf[#buf + 1] = ch
+  end
+  audio.push_pcm(table.concat(buf), "u8")
+  ```
+- **Music tracks (`.lpsq` / `.wav`):** Convert MIDI tracks into compact `.lpsq` sequences with `audconv song.mid user://song.lpsq --tps 60` (or `scpkg convert-midi`) and play them with `audio.play_music("user://song.lpsq", true)`.
 
 ---
 
