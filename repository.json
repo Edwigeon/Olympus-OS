@@ -1,7 +1,7 @@
 {
   "id": "org.olympus.official",
   "name": "Olympus Official",
-  "description": "Official SC-OS software distribution, shared libraries, and OS updates for SC-32.",
+  "description": "Official Olympus OS software distribution, shared libraries, and OS updates for Atlas Systems AT-32.",
   "trust": "official",
   "version": 1,
   "catalog": "catalog.json"
