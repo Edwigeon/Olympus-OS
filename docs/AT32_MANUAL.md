@@ -221,7 +221,7 @@ AT-32 defines a host-independent **virtual execution economy** across three prim
   - `Active`: Accrues simulation and render budgets normally.
   - `Paused` / `Suspended` / `Inactive`: Retains existing bounded budget and accrues `0` cycles; resuming grants no bonus burst.
   - `Terminated`: Zeroes all budgets, disables accrual, and releases VM/accounting state on process teardown.
-- **Process-Level Isolation (`host/process.rs`):** Every spawned child VM receives explicit proportional caps (`cpu_cap = 2 * cycle_quota`, `vdp_cap = 2/3 * cpu_cap`, `scp_cap = 5/12 * cpu_cap`) and fair round-robin budget division without floor inflation (`sum(child_accruals) <= total_budget`). Terminated processes release their VM state; restarted processes initialize under standard boot rules.
+- **Process-Level Isolation (`host/process.rs`):** Every spawned child VM receives explicit proportional caps (`cpu_cap = 2 * cycle_quota`, `vdp_cap = 2/3 * cpu_cap`, `scp_cap = 2/3 * cpu_cap`) and fair round-robin budget division without floor inflation (`sum(child_accruals) <= total_budget`). Terminated processes release their VM state; restarted processes initialize under standard boot rules.
 
 #### Budget Exhaustion Semantics
 - **CPU (`Logos K36`):** Exhaustion in `at32_cycle_hook` or `charge_native_cycles` raises a Lua runtime error (`AT-32 Virtual Cycle Budget Exhausted` / `AT-32 Virtual Render Cycle Budget Exhausted`).
