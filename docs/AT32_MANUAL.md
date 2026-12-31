@@ -1,6 +1,6 @@
 # Atlas Systems AT-32 — Complete Hardware, OS & Development Manual
 
-> **Canonical Source of Truth** for the **Atlas Systems AT-32 Virtual Workstation**, **Aegis BIOS (`Aegis 1.1.0`)**, **Logos K36 CPU (`36 MHz`)**, **Prisma VDP** (`12 MiB` dedicated VRAM, 2D Compositor & Hardware 3D Rasterizer), **Euclid Spatial Coprocessor (`15 MHz`)**, **Syrinx APU**, **Zephyr-NET**, **Olympus OS**, **`.sapp` / `.slib` / `.scx` / `.simg` / `.svid`** container formats, and the **Lua 5.4.6 Application & Game SDK**.
+> **Canonical Source of Truth** for the **Atlas Systems AT-32 Virtual Workstation**, **Aegis BIOS (`Aegis 1.1.0`)**, **Logos K36 CPU (`36 MHz`)**, **Prisma VDP** (`12 MiB` dedicated VRAM, 2D Compositor, 256 OAM Sprite Slots & Hardware 3D Rasterizer), **Euclid Spatial Coprocessor Rev 2.0 (`24 MHz`)**, **Syrinx APU**, **Zephyr-NET**, **Olympus OS**, **`.sapp` / `.slib` / `.scx` / `.simg` / `.svid`** container formats, and the **Lua 5.4.6 Application & Game SDK**.
 >
 > Every specification, constant, memory address, API signature, default value, and code example in this manual is verified directly against the Rust & ROM implementation (`crates/at32-*`).
 
@@ -69,8 +69,8 @@ The **Atlas Systems AT-32** is a fixed-specification 32-bit virtual workstation 
 +-----------------------------------------------------------------------------------+
 |                        ATLAS SYSTEMS AT-32 WORKSTATION                            |
 +-----------------------------------------------------------------------------------+
-|  Logos K36 CPU (36 MHz) / Lua 5.4.6 VM  <--->  Euclid Spatial Coprocessor (15 MHz)|
-|  60 Hz Simulation / 60+ Hz Presentation        64 Chunks | 512 Entities (128 AI)  |
+|  Logos K36 CPU (36 MHz) / Lua 5.4.6 VM  <--->  Euclid Spatial Coprocessor (24 MHz)|
+|  60 Hz Simulation / 60+ Hz Presentation        64 Chunks | 1024 Entities (256 AI) |
 +-----------------------------------------------------------------------------------+
 |  32 MiB SysRAM Bus  |  12 MiB Dedicated Prisma VRAM |  Syrinx APU (22,050 Hz)     |
 |  (2M Krn / 30M App) |  Plane 1-3 + 16-bit Z-Buffers |  8 PSG Voices + Stereo PCM  |
@@ -179,10 +179,10 @@ AT-32 defines a host-independent **virtual execution economy** across three prim
 | :--- | ---: | :---: | ---: | ---: | ---: | ---: |
 | **Logos K36 CPU** | `36,000,000 Hz` (`36 MHz`) | `1` | `600,000` | `2,400,000` | `4,800,000` (`2×` 15 Hz) | `2,400,000` |
 | **Prisma VDP** | `24,000,000 Hz` (`24 MHz`) | `2/3` | `400,000` | `1,600,000` | `1,600,000` (`1×` 15 Hz) | `1,600,000` |
-| **Euclid Spatial Coprocessor (SCP)** | `15,000,000 Hz` (`15 MHz`) | `5/12` | `250,000` | `1,000,000` | `1,000,000` (`1×` 15 Hz) | `1,000,000` |
+| **Euclid Spatial Coprocessor (SCP)** | `24,000,000 Hz` (`24 MHz`) | `2/3` | `400,000` | `1,600,000` | `1,600,000` (`1×` 15 Hz) | `1,600,000` |
 | **Render CPU (`60 Hz` cadence)** | `36,000,000 Hz` (`36 MHz`) | `1` | `600,000` | — | `600,000` (`1×` 60 Hz) | `600,000` |
 | **Render VDP (`60 Hz` cadence)** | `24,000,000 Hz` (`24 MHz`) | `2/3` | `400,000` | — | `400,000` (`1×` 60 Hz) | `400,000` |
-| **Render SCP (`60 Hz` cadence)** | `15,000,000 Hz` (`15 MHz`) | `5/12` | `250,000` | — | `250,000` (`1×` 60 Hz) | `250,000` |
+| **Render SCP (`60 Hz` cadence)** | `24,000,000 Hz` (`24 MHz`) | `2/3` | `400,000` | — | `400,000` (`1×` 60 Hz) | `400,000` |
 
 #### Core Constants & Scheduler Parameters
 
@@ -190,7 +190,7 @@ AT-32 defines a host-independent **virtual execution economy** across three prim
 | :--- | :--- | :--- | :--- |
 | `VIRTUAL_TIME_TICKS_PER_SEC` | `hw::clock`, `metering` | `9,000,000,000` | Unified ninth-nanosecond virtual timebase (`9` ticks/ns; `250` ticks/CPU cycle) |
 | `MASTER_CLOCK_HZ` | `hw::clock`, `metering` | `36,000,000 Hz` | Authoritative Logos K36 CPU virtual clock |
-| `VDP_CLOCK_HZ` / `SCP_CLOCK_HZ` | `hw::clock`, `metering` | `24,000,000` / `15,000,000 Hz` | Prisma VDP (`2/3`) and Euclid SCP (`5/12`) clocks |
+| `VDP_CLOCK_HZ` / `SCP_CLOCK_HZ` | `hw::clock`, `metering` | `24,000,000` / `24,000,000 Hz` | Prisma VDP (`2/3`) and Euclid SCP (`2/3`) clocks |
 | `DEFAULT_GUEST_TICK_HZ` / `SIMULATION_HZ` | `hw::clock` | `60 Hz` | Default guest simulation callback cadence (`at32_tick`) |
 | `VIRTUAL_RENDER_HZ` | `at32-script::metering` | `60 Hz` | Fixed virtual render cadence (`VIRTUAL_RENDER_STEP_TICKS = 150,000,000`) |
 | `SIM_STEP` / `WATCHDOG_HARD_CLAMP` | `hw::clock` | `16,667 µs` | Host tick deadline (`1/60 s`) |
@@ -225,7 +225,7 @@ AT-32 defines a host-independent **virtual execution economy** across three prim
 
 #### Budget Exhaustion Semantics
 - **CPU (`Logos K36`):** Exhaustion in `at32_cycle_hook` or `charge_native_cycles` raises a Lua runtime error (`AT-32 Virtual Cycle Budget Exhausted` / `AT-32 Virtual Render Cycle Budget Exhausted`).
-- **Prisma VDP (`24 MHz`) & Euclid SCP (`15 MHz`):** Operations perform **preflight cost checks** before mutating VRAM planes, textures, VFS exports, entities, or map chunks. Insufficient budget raises a Lua runtime error (`Prisma VDP 24 MHz ... Cycle Budget Exhausted` / `SCP 15 MHz ... Cycle Budget Exhausted`) while leaving graphics/world state unmodified.
+- **Prisma VDP (`24 MHz`) & Euclid SCP (`24 MHz`):** Operations perform **preflight cost checks** before mutating VRAM planes, textures, VFS exports, entities, or map chunks. Insufficient budget raises a Lua runtime error (`Prisma VDP 24 MHz ... Cycle Budget Exhausted` / `SCP 24 MHz ... Cycle Budget Exhausted`) while leaving graphics/world state unmodified.
 - **Fault Handling:** In Olympus OS, shell/desktop errors are logged (fatal kernel panics enter RSOD `ERR_CYCLE_WATCHDOG`), and isolated child VMs transition to `Crashed` (or restart if `restart_on_crash` is enabled).
 
 #### Standardized Native Operation Accounting Policy
@@ -257,7 +257,7 @@ Native costs are deterministic functions of work performed (bytes, pixels, verti
 | **VDP** | `vdp.project_verts` | `8 + 2 * vertex_count` |
 | **VDP** | `vdp.convert_image` / `vdp.save_image` | `32 + pixels / 2 + (dither ? pixels / 4 : 0)` VDP + `16 + bytes / 16` CPU |
 | **VDP** | `vdp.draw_video_frame` / `media.render` *(on frame blit)* | `32 + (vw * vh) / 4` / `24 + (dw * dh) / 4` |
-| **SCP (`15 MHz`)** | `entity.spawn` / `despawn` / `set_pos` / `get_pos` / `is_valid`, `get_kind`, `count` | `16` / `12` / `8` / `4` / `2` |
+| **SCP (`24 MHz`)** | `entity.spawn` / `despawn` / `set_pos` / `get_pos` / `is_valid`, `get_kind`, `count` | `16` / `12` / `8` / `4` / `2` |
 | **SCP** | `entity.find_in_radius` / `entity.find_in_rect` | `16 + search_span / 16 + results * 2` |
 | **SCP** | `map.set_focus` / `set_tile` / `get_tile`, `is_solid`, `get_height`, `is_resident`, `get_stage` / `get_resident_count` | `16 + (2*r + 1)^2 * 4` / `8` / `4` / `2` |
 | **Unmetered (Justified)** | `input.*`, `sys.uptime`/`tick`/`cycles_remaining`/`cycle_info`, `vdp.set_camera`/`plane_opacity`, `audio.set_volume`, `term.get_size`/`is_visible`, `dbg.*` | `0` native cycles — O(1) state/register reads, control toggles, or host diagnostics (Lua VM call instruction metering still applies) |
@@ -331,11 +331,18 @@ Unmapped gaps (`0x02C0_0000..0x02FF_FFFF` and `0x0400_0000..0xFEFF_FFFF`) fault 
   3. Smallest `insertion_seq` (FIFO)
   4. Lexicographically smallest `(cx, cy)`
 - **Generational Entity Table:**
-  - Capacity: `512` total entity slots (`MAX_ENTITIES = 512`), `128` AI slots (`MAX_AI_ENTITIES = 128`).
+  - Capacity: `1,024` total entity slots (`MAX_ENTITIES = 1024`), `256` AI slots (`MAX_AI_ENTITIES = 256`).
   - Handle encoding: `{ id: u16, gen: u16 }` packed into 32 bits as `packed = (id << 16) | gen`. Generation starts at `1` and increments on despawn (skipping `0`). Stale handles fail `is_valid()` and return `nil`/`false`.
   - Record fields: `kind: u16`, `is_ai: bool`, `persistent: bool`, `x: f32`, `y: f32`, `vx: f32`, `vy: f32`, `health: i16`, `max_health: i16`, `chunk_coord: (i32, i32)`.
   - Chunk eviction despawns non-persistent entities in the evicted chunk while preserving `persistent == true` entities.
-  - Spatial queries (`find_in_radius`, `find_in_rect`) use per-chunk spatial buckets when the query spans `<= 25` chunks, falling back to a 512-slot scan for larger regions.
+  - Spatial queries (`find_in_radius`, `find_in_rect`) use per-chunk spatial buckets when the query spans `<= 25` chunks, falling back to a 1,024-slot scan for larger regions.
+- **Euclid SCP Rev 2.0 Hardware Standard (`24 MHz` — MMIO `0x0300_0400..0x0300_04FF`):**
+  - **Clean Hardware Boundary:** **Prisma VDP (`vdp.*`)** owns all visual pixel buffers, the 256 persistent OAM sprite slots (`vdp.sprite.*`, up to `128×128`), and the 2,048-slot tile bank + 2 tilemap layers (`vdp.tile.*`). **Euclid SCP (`scp.*`)** owns spatial math, resampling, transforms, scanline warps, queries, and vector/math ALUs. Cycle charges are split accurately between VDP (pixel writes/VRAM) and SCP (spatial math/transforms).
+  - **Anti-Moiré S144 Linear-RGB Resampler:** Precomputed 144-entry sRGB→linear LUT + 32 KiB RGB555→S144 reverse LUT. Exact box/area downscaling eliminates dither moiré on `.simg` thumbnails, `.svid` video frames, and `media.render` (default `"auto"`; optional `"smooth"` / `"crisp"`).
+  - **Region Blit-Scroll & Resampled Copy:** `scp.set_scaler_mode(mode, [redither])`, `scp.get_scaler_mode()`, `scp.blit_scroll(plane, x, y, w, h, dx, dy, [fill_pal])`, `scp.blit_rect(src_p, sx, sy, sw, sh, dst_p, dx, dy, [dw], [dh], [opts])`.
+  - **Transform & 432-Line HDMA Scanline Unit:** `scp.transform.{image, plane}` (2D affine & 3×3 homography) and `scp.scanline.{set, set_range, enable, apply, clear}` (`REG_SCP_SCANLINE_CTRL = 0x20`).
+  - **Spatial, Vector & OS Assist ALUs:** `scp.math.{transform_points2d, transform_verts3d, project_verts, frustum_cull_spheres, mat4_mul, quat_slerp, vec_batch_dot}`, `scp.query.{hit_test_rects, occlude_rects, ray_vs_aabb, ray_vs_tri}`, and `scp.draw.{polyline, fill_poly, flood_fill}`. Live op telemetry is exposed via `REG_SCP_ALU_OPS_LAST` (`0x24`).
+  - **Rev 2.0 MMIO Registers:** `0x00` `ACTIVE_ENTITIES`, `0x04` `MAX_ENTITIES` (`1024`), `0x08` `RESIDENT_CHUNKS`, `0x0C` `REVISION` (`0x0002_0000`), `0x10` `ACTIVE_SPRITES`, `0x14` `MAX_SPRITES` (`256`), `0x18` `MAX_TILES` (`2048`), `0x1C` `SCALER_MODE` (R/W), `0x20` `SCANLINE_CTRL` (R/W), `0x24` `ALU_OPS_LAST` (R).
 
 ### 2.4 Prisma VDP (2D Compositor, Palette/LUT, Fonts, Tiles & 3D Rasterizer)
 
@@ -793,7 +800,7 @@ Available in Olympus OS mode (binary-safe `read`/`write`/`append`). Enforces `Fs
 | `sys.uptime` / `tick` / `client_id` | `()` | `sim_time_ms: number` / `tick: int` / `client_id: int` |
 | `sys.time` | `()` | `epoch_secs: number, { year, month, day, hour, min, sec }` (UTC) |
 | `sys.exit` / `sys.reboot` | `([code = 0])` / `()` | `reboot` requires `Capability::ProcessSpawn` |
-| `sys.cycles_remaining` / `vdp_cycles_remaining` / `scp_cycles_remaining` | `()` | `int` — remaining cycles in active CPU (`36 MHz`), VDP (`24 MHz`), or SCP (`15 MHz`) budget |
+| `sys.cycles_remaining` / `vdp_cycles_remaining` / `scp_cycles_remaining` | `()` | `int` — remaining cycles in active CPU (`36 MHz`), VDP (`24 MHz`), or SCP (`24 MHz`) budget |
 | `sys.cycle_info` | `()` | Legacy keys `{ cpu_remaining, cpu_cap, cpu_total, vdp_remaining, vdp_cap, vdp_total, scp_remaining, scp_cap, scp_total }` plus `in_render`, `hook_step`, `virtual_time_ms`, per-domain `*_accrued`/`*_consumed`/`*_carryover`/`*_peak`/`*_avg`/`*_exhaustions`, and `render_{cpu,vdp,scp}_{remaining,cap,total}` |
 | `sys.memory_used` / `memory_limit` / `gc` | `()` | `int` (`gc` runs full collection and returns new `memory_used`) |
 | `sys.memory_info` | `()` | Legacy `{ heap_used, heap_peak, heap_limit, sysram_total, sysram_app_total, sysram_used }` plus `{ kernel_{total,used,free,peak,allocations,largest_block,fragmentation,pressure}, app_ram_{total,used,free,peak,allocations,largest_block,fragmentation,pressure}, vm_heap_{used,peak,limit}, vram_{total,used,free,peak,host_backing}, bios_rom_{total,mapped}, rom_access_violations }` |
